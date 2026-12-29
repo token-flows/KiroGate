@@ -8,7 +8,7 @@
 :root { --ink:#202144; --muted:#62667e; --accent:#5543c7; --line:#d9dce8; --ok:#087464; --error:#a33838; font:15px/1.6 system-ui,"PingFang SC",sans-serif; color:var(--ink); background:#f4f5fa }
 * { box-sizing:border-box }
 body { margin:0 }
-main { width:min(720px,92%); margin:auto; padding:32px 0 80px }
+main { width:min(820px,92%); margin:auto; padding:32px 0 80px }
 header,.row,.actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
 header,.actions { justify-content:space-between }
 header { margin-bottom:36px }
@@ -42,11 +42,36 @@ code,textarea,.small { font:14px/1.6 ui-monospace,monospace }
 #drop.over { border-color:var(--accent); background:#eeebff }
 #filename { display:block; overflow-wrap:anywhere; margin-top:8px }
 textarea { width:100%; display:block; resize:vertical; margin-bottom:16px }
-.row { border-top:1px solid var(--line); padding:14px 0 }
+.row { border-top:1px solid var(--line); padding:16px 0; gap:10px }
 .row:last-child { padding-bottom:0 }
-.row button { padding:5px 10px; font-size:14px }
+.row button,#close-models { padding:5px 10px; font-size:14px }
+.row .fill { min-width:150px }
+.row .small { font-size:13px }
 .active { color:var(--ok); font-weight:600 }
 .error,.remove { color:var(--error) }
+.balance { flex-basis:100%; display:grid; grid-template-columns:minmax(200px,1fr) 1.25fr; align-items:center; gap:12px 32px; font-size:13px; font-variant-numeric:tabular-nums; color:var(--muted) }
+.balance b { font:650 19px ui-monospace,monospace; color:var(--ink) }
+.balance .actions { gap:2px 8px }
+.track { height:5px; border-radius:4px; background:var(--line); margin:6px 0; overflow:hidden }
+.track span { display:block; height:100%; background:var(--accent) }
+.low b { color:var(--error) }
+.low .track span { background:var(--error) }
+.dates time { color:var(--ink); white-space:nowrap; font-family:ui-monospace,monospace }
+#dates-note:not([hidden]) { display:block; margin-top:16px; border-top:1px solid var(--line); padding-top:14px }
+dialog { width:min(660px,94%); max-height:85vh; border:1px solid var(--line); border-radius:16px; padding:clamp(16px,4vw,24px); color:var(--ink) }
+dialog::backdrop { background:#20214466 }
+#model-account { overflow-wrap:anywhere }
+#catalog { max-height:52vh; overflow:auto; margin:14px 0; font-size:14px }
+.model { display:grid; grid-template-columns:minmax(0,1fr) auto 76px; align-items:center; gap:4px 16px; padding:10px 2px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
+.model .small { font-size:12px; display:block }
+.model .rate { font:650 16px ui-monospace,monospace; color:var(--accent); text-align:right }
+.model .tokens { text-align:right; font-variant-numeric:tabular-nums; color:var(--muted); font-size:13px }
+@media (max-width:600px) {
+  .row .fill { flex-basis:100% }
+  .balance { grid-template-columns:1fr }
+  .model { grid-template-columns:minmax(0,1fr) auto }
+  .model .tokens { grid-column:1/-1; grid-row:2; text-align:left }
+}
 #results:not(:empty) { margin-top:18px; border-top:1px solid var(--line); padding-top:12px; max-height:240px; overflow:auto }
 #notice:empty { margin:0 }
 #notice { margin-top:16px }
@@ -61,7 +86,7 @@ textarea { width:100%; display:block; resize:vertical; margin-bottom:16px }
   <button id="lock" hidden>退出管理</button>
 </header>
 <h1>代理管理</h1>
-<p>调整并发上限，导入或切换 ACP 会话使用的账号。</p>
+<p>查看账号积分与模型倍率，切换会话账号或调整并发上限。</p>
 <section id="login">
   <form autocomplete="off">
     <label for="key">管理密钥 <code>ADMIN_API_KEY</code></label>
@@ -70,6 +95,18 @@ textarea { width:100%; display:block; resize:vertical; margin-bottom:16px }
 </section>
 <div id="notice" role="alert" class="error"></div>
 <div id="workspace" hidden>
+  <section aria-labelledby="accounts-title">
+    <div class="actions"><h2 id="accounts-title">会话账号</h2><button id="reload">刷新列表与积分</button></div>
+    <p>切换只影响新请求。删除当前账号后，将恢复 CLI 默认登录。</p>
+    <div id="accounts"></div>
+    <small id="dates-note" hidden>时间按本地时区显示。令牌到期后会在使用时自动刷新，不代表订阅到期。</small>
+  </section>
+  <dialog id="models" aria-labelledby="models-title">
+    <div class="actions"><h2 id="models-title">支持模型</h2><button id="close-models" autofocus>关闭</button></div>
+    <div id="model-account" class="small"></div>
+    <div id="catalog" role="status"></div>
+    <small>倍率由 Kiro 提供，— 表示未返回。代理实际可调用的模型以 <code>/v1/models</code> 为准。</small>
+  </dialog>
   <section aria-labelledby="limit-title">
     <div class="actions"><h2 id="limit-title">请求并发上限</h2><span id="effective" class="small"></span></div>
     <p id="limit-help">对话和模型列表共用此上限。超出的请求返回 429，不会排队。调低上限不会中断正在处理的请求。</p>
@@ -95,11 +132,6 @@ textarea { width:100%; display:block; resize:vertical; margin-bottom:16px }
     <p>导入时会刷新令牌并跳过重复账号。列表为空时，首个成功导入的账号会自动启用。</p>
     <div class="actions"><button id="clear">清空输入</button><button id="import" class="primary">验证并导入</button></div>
     <div id="results" role="status"></div>
-  </section>
-  <section>
-    <div class="actions"><h2>会话账号</h2><button id="reload">刷新列表</button></div>
-    <p>切换只影响新请求。删除当前账号后，将恢复 CLI 默认登录。</p>
-    <div id="accounts"></div>
   </section>
 </div>
 </main>

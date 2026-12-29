@@ -2,6 +2,8 @@
 const $ = id => document.getElementById(id)
 const hint = $('filename').textContent
 let key = '', selected = []
+let balanceQuery, modelQuery
+const balances = new Map()
 
 function node(tag, text, style = '') {
   const el = document.createElement(tag)
@@ -18,6 +20,9 @@ function clearInput() {
 
 function lock() {
   key = $('key').value = ''
+  balanceQuery?.abort()
+  balances.clear()
+  closeModels()
   $('accounts').replaceChildren()
   $('results').replaceChildren()
   $('notice').textContent = ''
@@ -39,14 +44,15 @@ async function run(action) {
   }
 }
 
-async function api(path = '/accounts', method = 'GET', body) {
+async function api(path = '/accounts', method = 'GET', body, signal) {
   const res = await fetch('/admin' + path, {
-    method, body, redirect: 'error', cache: 'no-store',
+    method, body, signal, redirect: 'error', cache: 'no-store',
     headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'}
   })
-  if (res.status === 401) {
+  if (res.status === 401 && !signal?.aborted) {
     lock()
-    throw Error('管理密钥不正确，请使用 ADMIN_API_KEY。')
+    $('notice').textContent = '管理密钥不正确，请使用 ADMIN_API_KEY。'
+    throw Error($('notice').textContent)
   }
   const data = await res.json()
   if (!res.ok) throw Error(data.error?.message || '请求失败，请刷新列表确认账号状态。')
@@ -84,18 +90,130 @@ $('limit-form').onsubmit = event => {
 }
 $('reset-limit').onclick = () => changeLimit(true)
 
-function render({active, accounts}) {
+const credits = new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 2})
+const localTime = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+})
+
+function dateLine(label, value) {
+  const line = node('div', label + ' ')
+  const date = new Date(typeof value === 'number' ? value * 1000 : value)
+  if (value && Number.isFinite(date.getTime())) {
+    const time = node('time', localTime.format(date))
+    time.dateTime = date.toISOString()
+    line.append(time)
+  } else {
+    line.append('—')
+  }
+  return line
+}
+
+function showBalance(el, expiresAt, balance, error) {
+  const quota = node('div', error || '正在查询积分…', error ? 'error' : '')
+  const dates = node('div', '', 'dates')
+  if (balance) {
+    const {remaining, usageLimit, currentUsage, nextResetAt, expirations = []} = balance
+    const pct = usageLimit > 0 ? 100 * remaining / usageLimit : 0
+    quota.classList.toggle('low', pct <= 10)
+    const amount = node('div', '剩余积分 ', 'actions')
+    const value = node('span', '')
+    value.append(node('b', credits.format(remaining)), ' / ' + credits.format(usageLimit))
+    amount.append(value)
+    const track = node('div', '', 'track')
+    const bar = node('span', '')
+    bar.style.width = Math.min(100, pct) + '%'
+    track.append(bar)
+    const caption = node('div', balance.subscriptionTitle || '', 'actions')
+    caption.append(node('span', '已用 ' + credits.format(currentUsage)))
+    quota.replaceChildren(amount, track, caption)
+    dates.append(dateLine('积分重置', nextResetAt))
+    for (const item of expirations) {
+      const kind = item.kind === 'trial' ? '试用' : '奖励'
+      dates.append(dateLine(`${kind} ${credits.format(item.remaining)} 积分到期`, item.expiresAt))
+    }
+  }
+  dates.append(dateLine('令牌到期', balance?.tokenExpiresAt || expiresAt))
+  el.replaceChildren(quota, dates)
+}
+
+// Keep one of the three admin slots available for switching or looking up
+// models. A failed balance never blocks the rest of the list.
+async function loadBalances(queue, signal) {
+  while (queue.length && !signal.aborted) {
+    const {id, el, expiresAt} = queue.shift()
+    try {
+      const balance = await api(`/accounts/${id}/balance`, 'GET', undefined, signal)
+      if (signal.aborted) return
+      balances.set(id, balance)
+      showBalance(el, expiresAt, balance)
+    } catch (err) {
+      if (!signal.aborted) showBalance(el, expiresAt, null, '积分查询失败：' + err.message)
+    }
+  }
+}
+
+function modelRow({modelId, modelName, rateMultiplier, supportedInputTypes = [], tokenLimits = {}}) {
+  const row = node('div', '', 'model')
+  const info = node('div', '')
+  info.append(node('strong', modelName || modelId))
+  if (modelName && modelName !== modelId) info.append(node('code', modelId, 'small'))
+  const modes = supportedInputTypes.map(type => type === 'TEXT' ? '文本' : type === 'IMAGE' ? '图片' : type)
+  info.append(node('small', '输入：' + (modes.join('、') || '—')))
+  const tokens = node('div', '', 'tokens')
+  const limit = n => n > 0 ? n.toLocaleString('zh-CN') : '—'
+  tokens.append(`输入 ${limit(tokenLimits.maxInputTokens)} · 输出 ${limit(tokenLimits.maxOutputTokens)}`, node('small', ' Tokens'))
+  row.append(info, tokens, node('span', rateMultiplier == null ? '—' : rateMultiplier + '×', 'rate'))
+  return row
+}
+
+function closeModels() {
+  modelQuery?.abort()
+  $('models').close()
+  $('model-account').textContent = $('catalog').textContent = ''
+}
+$('close-models').onclick = closeModels
+$('models').oncancel = closeModels
+
+async function showModels(id, label) {
+  modelQuery = new AbortController()
+  const {signal} = modelQuery
+  const catalog = $('catalog')
+  $('models-title').textContent = '支持模型与积分倍率'
+  $('model-account').textContent = label
+  catalog.textContent = '正在查询支持模型…'
+  $('models').showModal()
+  try {
+    const {models} = await api(`/accounts/${id}/models`, 'GET', undefined, signal)
+    if (signal.aborted) return
+    $('models-title').textContent += `（${models.length}）`
+    if (!models.length) catalog.textContent = '该账号暂未列出可用模型。'
+    else catalog.replaceChildren(...models.map(modelRow))
+  } catch (err) {
+    if (!signal.aborted) catalog.replaceChildren(node('div', '模型查询失败：' + err.message, 'error'))
+  }
+}
+
+function render({active, accounts}, refresh = false) {
+  balanceQuery?.abort()
+  balanceQuery = new AbortController()
+  const queue = []
   const list = $('accounts')
   list.replaceChildren()
-  for (const {id, name, provider} of [{id: '', name: 'CLI 默认登录', provider: 'kiro-cli / KIRO_API_KEY'}, ...accounts]) {
+  $('dates-note').hidden = !accounts.length
+  const cli = {id: '', name: 'CLI 默认登录', provider: '由 kiro-cli 管理，无法查询账号额度与倍率'}
+  for (const {id, name, provider, expiresAt} of [...accounts, cli]) {
     const label = name || '账号 ' + id.slice(0, 6)
     const row = node('div', '', 'row')
     const info = node('div', '', 'fill')
     info.append(node('strong', label), node('div', provider || 'Social', 'small'))
     row.append(info)
-    if (active === id) {
-      row.append(node('span', '使用中', 'active'))
-    } else {
+    if (active === id) row.append(node('span', '使用中', 'active'))
+    if (id) {
+      const models = node('button', '支持模型')
+      models.onclick = () => showModels(id, label)
+      row.append(models)
+    }
+    if (active !== id) {
       const use = node('button', '切换')
       use.onclick = () => run(async () => render(await api(`/accounts/${id || 'cli'}/activate`, 'POST')))
       row.append(use)
@@ -104,13 +222,22 @@ function render({active, accounts}) {
       const remove = node('button', '删除', 'remove')
       remove.onclick = () => {
         if (confirm(`删除「${label}」的本地凭据？删除后需要重新导入。`)) {
-          run(async () => render(await api('/accounts/' + id, 'DELETE')))
+          run(async () => {
+            const data = await api('/accounts/' + id, 'DELETE')
+            balances.delete(id)
+            render(data)
+          })
         }
       }
-      row.append(remove)
+      const el = node('div', '', 'balance')
+      row.append(remove, el)
+      if (refresh) balances.delete(id)
+      showBalance(el, expiresAt, balances.get(id))
+      if (!balances.has(id)) queue.push({id, el, expiresAt})
     }
     list.append(row)
   }
+  for (let i = 0; i < 2; i++) loadBalances(queue, balanceQuery.signal)
 }
 
 function selectFiles(files) {
@@ -192,7 +319,7 @@ $('login').querySelector('form').onsubmit = event => {
   })
 }
 $('lock').onclick = lock
-$('reload').onclick = () => run(async () => render(await api()))
+$('reload').onclick = () => run(async () => render(await api(), true))
 $('pick').onclick = () => $('file').click()
 $('file').onchange = e => selectFiles(e.target.files)
 $('drop').ondragover = e => { e.preventDefault(); $('drop').classList.add('over') }

@@ -105,8 +105,8 @@ func (s *Store) refresh(ctx context.Context, c *credential) error {
 		return errors.New("认证区域不正确")
 	}
 	var token struct {
-		AccessToken, RefreshToken, ProfileARN string
-		ExpiresIn                             int64
+		AccessToken, RefreshToken, ProfileARN, IDToken string
+		ExpiresIn                                      int64
 	}
 	if c.AuthMethod == "external_idp" {
 		base, ok := strings.CutSuffix(c.TokenEndpoint, tokenPath)
@@ -142,6 +142,9 @@ func (s *Store) refresh(ctx context.Context, c *credential) error {
 		return errors.New("认证服务未返回有效的访问令牌")
 	}
 	c.AccessToken = token.AccessToken
+	if c.ClientSecret != "" {
+		c.IDToken = token.IDToken
+	}
 	c.ExpiresAt = time.Now().UTC().Add(time.Duration(token.ExpiresIn) * time.Second)
 	c.RefreshToken = cmp.Or(token.RefreshToken, c.RefreshToken)
 	if profilePattern.MatchString(token.ProfileARN) {

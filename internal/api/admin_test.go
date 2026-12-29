@@ -18,7 +18,7 @@ func TestAdminRoutes(t *testing.T) {
 		t.Fatal("admin must be opt-in")
 	}
 	path := filepath.Join(t.TempDir(), "accounts.json")
-	data := `{"active":"one","accounts":[{"ID":"one","Email":"one@example.org","RefreshToken":"private-refresh","ClientSecret":"private-client","accessToken":"private-access"}]}`
+	data := `{"active":"one","accounts":[{"ID":"one","Email":"one@example.org","RefreshToken":"private-refresh","ClientSecret":"private-client","accessToken":"private-access","idToken":"private-id","expiresAt":"2099-01-15T11:22:33Z","apiRegion":"invalid"}]}`
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +38,7 @@ func TestAdminRoutes(t *testing.T) {
 	for _, route := range []struct{ method, path string }{
 		{"GET", "/admin/accounts"}, {"POST", "/admin/accounts/import"}, {"POST", "/admin/accounts/cli/activate"}, {"DELETE", "/admin/accounts/one"},
 		{"GET", "/admin/concurrency"}, {"PUT", "/admin/concurrency"}, {"DELETE", "/admin/concurrency"},
+		{"GET", "/admin/accounts/one/balance"}, {"GET", "/admin/accounts/one/models"},
 	} {
 		r := httptest.NewRequest(route.method, route.path, nil)
 		r.Header.Set("Authorization", "Bearer proxy")
@@ -49,6 +50,14 @@ func TestAdminRoutes(t *testing.T) {
 	}
 	if w := request(mux, "GET", "/v1/models", ""); w.Code != 401 {
 		t.Fatal("admin key must not grant proxy access")
+	}
+	for _, action := range []string{"balance", "models"} {
+		for id, status := range map[string]int{"one": 502, "unknown": 404, "cli": 404} {
+			w := request(mux, "GET", "/admin/accounts/"+id+"/"+action, "")
+			if w.Code != status || strings.Contains(w.Body.String(), "private-") || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("%s on %s: %d %s", action, id, w.Code, w.Body)
+			}
+		}
 	}
 	const endpoint = "/admin/accounts/import"
 	for _, test := range []struct {
@@ -66,6 +75,7 @@ func TestAdminRoutes(t *testing.T) {
 	}
 	for _, test := range []struct{ method, path, want string }{
 		{"GET", "/admin/accounts", `"active":"one"`},
+		{"GET", "/admin/accounts", `"expiresAt":"2099-01-15T11:22:33Z"`},
 		{"POST", "/admin/accounts/cli/activate", `"active":""`},
 		{"POST", "/admin/accounts/one/activate", `"active":"one"`},
 		{"DELETE", "/admin/accounts/one", `"accounts":[]`},

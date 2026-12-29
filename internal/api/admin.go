@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	_ "embed"
 	"errors"
 	"io"
@@ -15,6 +16,23 @@ var adminHTML []byte
 
 //go:embed admin.js
 var adminJS []byte
+
+func accountQuery[T any](query func(context.Context, string) (T, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		result, err := query(r.Context(), r.PathValue("id"))
+		switch {
+		case err == nil:
+			writeJSON(w, 200, result)
+		case errors.Is(err, accounts.ErrNotFound):
+			writeJSON(w, 404, apiError("invalid_request_error", "account_not_found", err.Error()))
+		case errors.Is(err, accounts.ErrSave):
+			writeJSON(w, 500, apiError("server_error", "save_failed", err.Error()))
+		default:
+			writeJSON(w, 502, apiError("server_error", "account_query_failed", err.Error()))
+		}
+	}
+}
 
 // RegisterAdmin is opt-in. Neither a proxy bearer key nor a public page load
 // grants access to account metadata or permits changing the service identity.
@@ -48,6 +66,8 @@ func RegisterAdmin(mux *Server, key string, store *accounts.Store, limitPath str
 		writeJSON(w, 200, object{"active": active, "accounts": rows})
 	}
 	mux.HandleFunc("GET /admin/accounts", admin.protected(list))
+	mux.HandleFunc("GET /admin/accounts/{id}/balance", admin.protected(accountQuery(store.Balance)))
+	mux.HandleFunc("GET /admin/accounts/{id}/models", admin.protected(accountQuery(store.Models)))
 	mux.HandleFunc("POST /admin/accounts/import", admin.protected(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))

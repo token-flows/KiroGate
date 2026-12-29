@@ -33,12 +33,15 @@ type credential struct {
 	Nickname      string `json:"nickname,omitempty"`
 	ImportHash    string `json:"importHash"`
 	RefreshToken  string `json:"refreshToken"`
+	IDToken       string `json:"idToken,omitempty"` // IdC model catalog only, never part of the ACP token
 	ClientID      string `json:"clientId,omitempty"`
 	ClientSecret  string `json:"clientSecret,omitempty"`
 	Region        string `json:"region"`
 	APIRegion     string `json:"apiRegion,omitempty"`
 	TokenEndpoint string `json:"tokenEndpoint,omitempty"`
 	Scopes        string `json:"scopes,omitempty"`
+
+	refreshMu *sync.Mutex // shared by snapshots of this account, not by unrelated accounts
 }
 
 type state struct {
@@ -47,12 +50,11 @@ type state struct {
 }
 
 type Store struct {
-	path      string
-	client    *http.Client
-	importMu  sync.Mutex
-	refreshMu sync.Mutex
-	mu        sync.Mutex
-	data      state
+	path     string
+	client   *http.Client
+	importMu sync.Mutex
+	mu       sync.Mutex
+	data     state
 }
 
 var (
@@ -126,9 +128,10 @@ func (s *Store) add(c credential) error {
 }
 
 type Summary struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Provider string `json:"provider"`
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	Provider  string     `json:"provider"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"` // access token, not subscription
 }
 
 func (s *Store) List() (string, []Summary) {
@@ -140,7 +143,12 @@ func (s *Store) List() (string, []Summary) {
 		if name == "" {
 			name = c.Email
 		}
-		rows = append(rows, Summary{ID: c.ID, Name: name, Provider: c.Provider})
+		row := Summary{ID: c.ID, Name: name, Provider: c.Provider}
+		if !c.ExpiresAt.IsZero() {
+			expiresAt := c.ExpiresAt
+			row.ExpiresAt = &expiresAt
+		}
+		rows = append(rows, row)
 	}
 	return s.data.Active, rows
 }
@@ -186,38 +194,54 @@ func (s *Store) Session(ctx context.Context) func() (Token, error) {
 	if id == "" {
 		return nil
 	}
-	return func() (Token, error) { return s.token(ctx, id) }
+	return func() (Token, error) {
+		c, err := s.current(ctx, id)
+		return c.Token, err
+	}
 }
 
-func (s *Store) token(ctx context.Context, id string) (Token, error) {
-	// Concurrent ACP requests must not redeem the same rotating token twice.
-	s.refreshMu.Lock()
-	defer s.refreshMu.Unlock()
+// Balance, model and ACP requests share refreshes. A slow refresh for an
+// inactive account must not hold up sessions on a different account.
+func (s *Store) current(ctx context.Context, id string) (credential, error) {
 	s.mu.Lock()
 	i := s.index(id)
 	if i < 0 {
 		s.mu.Unlock()
-		return Token{}, ErrNotFound
+		return credential{}, ErrNotFound
+	}
+	if s.data.Accounts[i].refreshMu == nil {
+		s.data.Accounts[i].refreshMu = new(sync.Mutex)
+	}
+	lock := s.data.Accounts[i].refreshMu
+	s.mu.Unlock()
+
+	lock.Lock()
+	defer lock.Unlock()
+	s.mu.Lock()
+	i = s.index(id)
+	if i < 0 {
+		s.mu.Unlock()
+		return credential{}, ErrNotFound
 	}
 	c := s.data.Accounts[i]
 	s.mu.Unlock()
 	if c.AccessToken != "" && time.Until(c.ExpiresAt) > 5*time.Minute {
-		return c.Token, nil
+		return c, nil
 	}
 	if err := s.refresh(ctx, &c); err != nil {
-		return Token{}, err
+		return credential{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i = s.index(id)
 	if i < 0 {
-		return Token{}, ErrNotFound
+		return credential{}, ErrNotFound
 	}
 	// Keep the rotated token in memory even on disk errors; the old one may
 	// already be invalid. Subsequent writes will include the new credentials.
 	s.data.Accounts[i] = c
 	if err := s.save(s.data); err != nil {
-		return Token{}, err
+		return credential{}, err
 	}
-	return c.Token, nil
+	return c, nil
 }

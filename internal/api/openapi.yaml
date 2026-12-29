@@ -102,6 +102,68 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Accounts'}
         default: {$ref: '#/components/responses/Error'}
+  /admin/accounts/{id}/balance:
+    get:
+      operationId: getAccountBalance
+      security: [{adminAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}, description: Imported account ID.}
+      responses:
+        '200':
+          description: Current Kiro credits including active trials and bonuses. Does not switch the active account.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [currentUsage, usageLimit, remaining, tokenExpiresAt]
+                properties:
+                  subscriptionTitle: {type: string}
+                  currentUsage: {type: number}
+                  usageLimit: {type: number}
+                  remaining: {type: number, minimum: 0}
+                  nextResetAt: {type: number, description: 'Credit reset time in Unix seconds, not a subscription expiry.'}
+                  tokenExpiresAt: {type: string, format: date-time, description: Access token expiry after any refresh.}
+                  expirations:
+                    type: array
+                    items:
+                      type: object
+                      required: [kind, remaining, expiresAt]
+                      properties:
+                        kind: {type: string, enum: [trial, bonus]}
+                        remaining: {type: number}
+                        expiresAt: {type: number, description: Unix seconds.}
+        default: {$ref: '#/components/responses/Error'}
+  /admin/accounts/{id}/models:
+    get:
+      operationId: getAccountModels
+      security: [{adminAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}, description: Imported account ID.}
+      responses:
+        '200':
+          description: Kiro model catalog for this account. The ACP session determines which IDs /v1/models offers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [models]
+                properties:
+                  models:
+                    type: array
+                    items:
+                      type: object
+                      required: [modelId, rateMultiplier]
+                      properties:
+                        modelId: {type: string}
+                        modelName: {type: string}
+                        rateMultiplier: {type: number, nullable: true, description: Null if Kiro did not supply a rate.}
+                        supportedInputTypes: {type: array, items: {type: string}}
+                        tokenLimits:
+                          type: object
+                          properties:
+                            maxInputTokens: {type: integer}
+                            maxOutputTokens: {type: integer}
+        default: {$ref: '#/components/responses/Error'}
   /admin/accounts/{id}/activate:
     post:
       operationId: activateAccount
@@ -385,6 +447,7 @@ components:
                     id: {type: string}
                     name: {type: string}
                     provider: {type: string}
+                    expiresAt: {type: string, format: date-time, description: 'Refreshable access token expiry, not a subscription expiry.'}
     Error:
       description: >-
         400 invalid input, 401 invalid proxy key, 404 unknown model, 413 input too large,
