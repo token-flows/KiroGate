@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"time"
 
 	"kiroacp/internal/accounts"
@@ -16,6 +18,12 @@ var adminHTML []byte
 
 //go:embed admin.js
 var adminJS []byte
+
+//go:embed playground.js
+var playgroundJS []byte
+
+//go:embed keys.js
+var keysJS []byte
 
 func accountQuery[T any](query func(context.Context, string) (T, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -46,6 +54,11 @@ func RegisterAdmin(mux *Server, key string, store *accounts.Store, limitPath str
 	if err != nil {
 		return err
 	}
+	mux.keys, err = openKeys(filepath.Join(filepath.Dir(limitPath), "api-keys.json"), store)
+	if err != nil {
+		return err
+	}
+	mux.registerKeys(admin)
 	for _, method := range []string{"GET", "PUT", "DELETE"} {
 		mux.HandleFunc(method+" /admin/concurrency", admin.protected(settings))
 	}
@@ -54,18 +67,66 @@ func RegisterAdmin(mux *Server, key string, store *accounts.Store, limitPath str
 			w.Header().Set("Content-Type", kind+"; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 			w.Write(body)
 		}
 	}
 	mux.HandleFunc("GET /admin", page("text/html", adminHTML))
 	mux.HandleFunc("GET /admin.js", page("text/javascript", adminJS))
+	mux.HandleFunc("GET /admin/playground.js", page("text/javascript", playgroundJS))
+	mux.HandleFunc("GET /admin/keys.js", page("text/javascript", keysJS))
+	playground := func(next http.HandlerFunc) http.HandlerFunc {
+		return mux.protectedWithKey(key, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			id := r.PathValue("id")
+			if id != "cli" && !store.Has(id) {
+				writeJSON(w, 404, apiError("invalid_request_error", "account_not_found", accounts.ErrNotFound.Error()))
+				return
+			}
+			// Explicit account tests use a singleton pool and never escape it.
+			ctx := context.WithValue(r.Context(), billingKey{}, keyScope{allowed: []string{id}, adminTest: true})
+			next(w, r.WithContext(ctx))
+		})
+	}
+	mux.HandleFunc("GET /admin/playground/{id}/models", playground(mux.models))
+	mux.HandleFunc("POST /admin/playground/{id}/chat/completions", playground(mux.chat))
 	list := func(w http.ResponseWriter, r *http.Request) {
-		active, rows := store.List()
+		mode, active, rows := store.Snapshot()
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, 200, object{"active": active, "accounts": rows})
+		writeJSON(w, 200, object{"active": active, "accounts": rows, "mode": mode})
 	}
 	mux.HandleFunc("GET /admin/accounts", admin.protected(list))
+	mux.HandleFunc("GET /admin/config/load-balancing", admin.protected(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, 200, object{"mode": store.Mode()})
+	}))
+	configure := func(apply func(string, []byte) error) http.HandlerFunc {
+		return admin.protected(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+			if err == nil {
+				err = apply(r.PathValue("id"), data)
+			}
+			switch {
+			case err == nil:
+				list(w, r)
+			case errors.Is(err, accounts.ErrNotFound):
+				writeJSON(w, 404, apiError("invalid_request_error", "account_not_found", err.Error()))
+			case errors.Is(err, accounts.ErrSave):
+				writeJSON(w, 500, apiError("server_error", "save_failed", err.Error()))
+			default:
+				writeJSON(w, 400, apiError("invalid_request_error", "invalid_policy", "请检查账号策略、优先级、RPM 和保留额度"))
+			}
+		})
+	}
+	mux.HandleFunc("PUT /admin/config/load-balancing", configure(func(_ string, data []byte) error {
+		var setting struct{ Mode string }
+		if json.Unmarshal(data, &setting) != nil {
+			return accounts.ErrPolicy
+		}
+		return store.SetMode(setting.Mode)
+	}))
+	mux.HandleFunc("PUT /admin/accounts/{id}/policy", configure(store.UpdatePolicy))
 	mux.HandleFunc("GET /admin/accounts/{id}/balance", admin.protected(accountQuery(store.Balance)))
 	mux.HandleFunc("GET /admin/accounts/{id}/models", admin.protected(accountQuery(store.Models)))
 	mux.HandleFunc("POST /admin/accounts/import", admin.protected(func(w http.ResponseWriter, r *http.Request) {
@@ -100,6 +161,8 @@ func RegisterAdmin(mux *Server, key string, store *accounts.Store, limitPath str
 			if err := action(id); err != nil {
 				if errors.Is(err, accounts.ErrNotFound) {
 					writeJSON(w, 404, apiError("invalid_request_error", "account_not_found", err.Error()))
+				} else if errors.Is(err, accounts.ErrDisabled) {
+					writeJSON(w, 409, apiError("invalid_request_error", "account_disabled", err.Error()))
 				} else {
 					writeJSON(w, 500, apiError("server_error", "save_failed", "无法保存账号配置"))
 				}

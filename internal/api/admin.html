@@ -42,6 +42,19 @@ code,textarea,.small { font:14px/1.6 ui-monospace,monospace }
 #drop.over { border-color:var(--accent); background:#eeebff }
 #filename { display:block; overflow-wrap:anywhere; margin-top:8px }
 textarea { width:100%; display:block; resize:vertical; margin-bottom:16px }
+.routing-controls { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; margin-top:16px }
+.routing-controls label { margin:0 }
+#routing-mode { font:inherit; font-weight:600; padding:6px 10px; color:var(--accent); border:1px solid var(--line); background:#f7f7ff; border-radius:8px }
+#pool-count { margin-left:auto }
+#routing-hint { margin:10px 0 0; font-size:14px }
+#accounts { margin-top:16px }
+#policy-name { overflow-wrap:anywhere }
+.policy-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 16px }
+.policy-grid input { width:100%; display:block; margin-top:4px; font-variant-numeric:tabular-nums }
+#policy-error:not(:empty) { margin-bottom:12px }
+.route-info { display:flex; align-items:baseline; gap:4px 12px; flex-basis:100%; flex-wrap:wrap; font-size:13px; font-variant-numeric:tabular-nums; color:var(--muted) }
+.route-info b { font-family:ui-monospace,monospace; color:var(--accent) }
+@media (max-width:480px) { #pool-count { margin-left:0; flex-basis:100% } }
 .row { border-top:1px solid var(--line); padding:16px 0; gap:10px }
 .row:last-child { padding-bottom:0 }
 .row button,#close-models { padding:5px 10px; font-size:14px }
@@ -62,7 +75,9 @@ dialog { width:min(660px,94%); max-height:85vh; border:1px solid var(--line); bo
 dialog::backdrop { background:#20214466 }
 #model-account { overflow-wrap:anywhere }
 #catalog { max-height:52vh; overflow:auto; margin:14px 0; font-size:14px }
-.model { display:grid; grid-template-columns:minmax(0,1fr) auto 76px; align-items:center; gap:4px 16px; padding:10px 2px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
+.model { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:4px 12px; padding:10px 2px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
+.model .actions { gap:10px; flex-wrap:nowrap }
+.model button { padding:4px 8px; font-size:13px; white-space:nowrap }
 .model .small { font-size:12px; display:block }
 .model .rate { font:650 16px ui-monospace,monospace; color:var(--accent); text-align:right }
 .model .tokens { text-align:right; font-variant-numeric:tabular-nums; color:var(--muted); font-size:13px }
@@ -75,15 +90,130 @@ dialog::backdrop { background:#20214466 }
 #results:not(:empty) { margin-top:18px; border-top:1px solid var(--line); padding-top:12px; max-height:240px; overflow:auto }
 #notice:empty { margin:0 }
 #notice { margin-top:16px }
-[hidden] { display:none }
+body:has(dialog[open]) { overflow:hidden }
+#key-panel,#key-usage { width:min(1020px,96vw); max-height:92dvh }
+#key-panel select,#key-form select { background:white; font:inherit; color:var(--ink); border:1px solid var(--line); padding:8px; border-radius:8px; min-width:0 }
+#key-panel button,#key-usage button { padding:6px 10px; font-size:14px }
+.key-connect { margin:16px 0; padding:12px 16px; background:#f4f5fa; border-radius:10px }
+#keys-url { display:block; color:var(--accent); user-select:all }
+.key-tools { margin:12px 0; gap:8px }
+#key-list { margin:14px 0; border-bottom:1px solid var(--line) }
+.key-entry { border-top:1px solid var(--line); padding:16px 0; font-size:14px; overflow-wrap:anywhere }
+.key-entry .actions { gap:6px }
+.key-entry .small { font-size:12px }
+.key-entry .key-actions { justify-content:flex-start; margin-top:10px }
+.key-info,.usage-line { display:grid; align-items:start; grid-template-columns:1fr 1fr 1fr; gap:10px 20px; margin-top:10px; font-variant-numeric:tabular-nums }
+.key-info small,.usage-line small { display:block }
+.key-info .track { margin-bottom:2px }
+.key-info .track span { background:var(--ok) }
+.key-info .low .track span { background:var(--error) }
+.key-entry .state { font-weight:600; font-size:13px }
+#key-form label,#key-form fieldset,#key-form>.actions,#key-reveal .actions { margin-top:16px }
+#key-name,#key-expiry,#new-secret { width:100% }
+#new-secret { font:14px/1.5 ui-monospace,monospace }
+.key-settings { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:8px }
+.key-settings>div { min-width:0 }
+#key-limit { flex-basis:80px }
+#key-form fieldset { border:1px solid var(--line); border-radius:8px; min-width:0; margin-inline:0 }
+#key-bindings { max-height:150px; overflow:auto }
+#key-bindings label { margin:0; padding:4px 0; font-weight:400; overflow-wrap:anywhere }
+#key-bindings input { margin:0 8px 0 0; accent-color:var(--accent) }
+#usage-title { overflow-wrap:anywhere; max-width:80% }
+#usage-data h3 { font-size:15px; margin:18px 0 8px }
+.usage-line { font-size:14px; padding:10px 0; border-top:1px solid var(--line); margin:0; overflow-wrap:anywhere }
+@media (max-width:660px) {
+  .key-settings,.key-info,.usage-line { grid-template-columns:1fr; gap:6px }
+  .key-info small:first-child { display:inline; margin-right:8px }
+  header .actions { gap:6px }
+  header .actions button { padding-inline:10px; font-size:14px }
+}
+#playground { width:min(1120px,96vw); height:min(880px,94dvh); max-height:100dvh; max-width:100vw; padding:0; overflow:hidden; background:white }
+#playground[open],#history,.conversation { display:flex; flex-direction:column; min-height:0 }
+#history:not([hidden]) + .conversation #quick-new { display:none }
+#playground button,#playground select,#chat-search { font:500 13px/1.5 system-ui,"PingFang SC",sans-serif; padding:7px 10px; border-radius:8px }
+#playground select { color:var(--ink); background:white; border:1px solid var(--line); min-width:0; cursor:pointer }
+#playground button:disabled { cursor:not-allowed }
+#playground .quiet { background:none; border-color:transparent; padding:5px 6px }
+.quiet:not(.remove):not(:hover) { color:var(--muted) }
+.chat-head,.chat-toolbar,.chat-controls,.message-info,.composer-note,.examples,#attachments { display:flex; align-items:center; gap:8px }
+.chat-head,.chat-toolbar { border-bottom:1px solid var(--line); padding:12px 18px; flex:none }
+#chat-account { margin-left:auto; max-width:48% }
+.chat-body { display:flex; flex:1; min-height:0; position:relative }
+#history { background:#f7f7ff; width:224px; border-right:1px solid var(--line); padding:14px 12px; gap:12px; flex:none; overflow:auto }
+#new-chat { color:var(--accent); border-color:#a8a2de }
+#chat-search { width:100%; flex:none }
+#sessions { flex:1; min-height:80px; overflow:auto }
+#sessions button { display:block; width:100%; overflow:hidden; white-space:nowrap; text-align:left; text-overflow:ellipsis; border-color:transparent; background:none; margin-bottom:4px }
+#sessions button:hover,#sessions button[aria-current=true] { color:var(--accent); background:#eae8ff }
+#sessions button:focus-visible { outline-offset:-3px }
+#history small { font-size:12px }
+.conversation { min-width:0; flex:1 }
+.chat-toolbar { padding-block:8px; gap:4px }
+#session-title { flex:1; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#transcript { overflow:auto; overscroll-behavior:contain; flex:1; min-height:0; padding:0 clamp(14px,3vw,36px); outline-offset:-3px }
+#welcome { max-width:520px; margin:auto; text-align:center; padding:clamp(24px,10vh,108px) 0 16px }
+.chat-mark { font:700 34px ui-monospace,monospace; color:var(--accent); margin-bottom:18px }
+.chat-mark span { color:var(--ok); vertical-align:5px }
+#welcome h2 { font-size:22px }
+#welcome p { font-size:14px }
+.examples { justify-content:center; flex-wrap:wrap }
+#messages { padding:10px 0 }
+.turn { padding:12px 0; overflow-wrap:anywhere }
+.turn.user { background:#f1f0ff; width:fit-content; max-width:90%; margin-left:auto; padding:10px 15px; border-radius:14px 14px 3px 14px }
+.turn .content { white-space:pre-wrap; line-height:1.75 }
+.turn pre { margin:8px 0; padding:14px; background:#f4f5fa; border-radius:8px; overflow:auto; white-space:pre; font-size:13px }
+.turn code { background:#f4f5fa; padding:2px 4px; border-radius:4px }
+.message-info { flex-wrap:wrap; font:12px/1.5 ui-monospace,monospace; color:var(--muted); gap:3px 8px }
+.message-info strong { color:var(--accent) }
+.message-info .cost { color:var(--ok); font-weight:600 }
+.turn .message-info:last-child { margin-top:4px }
+.compose-wrap { padding:8px clamp(12px,2vw,24px) 12px; max-height:55%; overflow:auto; flex:none }
+#composer { border:1px solid var(--line); border-radius:14px; padding:10px; background:white }
+#composer:focus-within,#composer.over { border-color:var(--accent); box-shadow:0 0 0 3px #5543c711 }
+#prompt { border:0; outline:none; font:inherit; line-height:1.55; padding:4px; margin:0 0 6px; resize:none; max-height:15vh }
+.chat-controls,#attachments { flex-wrap:wrap; gap:6px }
+#chat-model { flex:1 1 160px }
+#playground #send { padding-inline:20px; font-weight:600 }
+#send,#stop { margin-left:auto }
+.composer-note { justify-content:space-between; color:var(--muted); font-size:12px; margin-top:6px }
+#model-status,#chat-error { font-size:13px; overflow-wrap:anywhere }
+#model-status { color:var(--muted) }
+#model-status:not(:empty),#chat-error:not(:empty) { margin-bottom:6px }
+#attachments button { max-width:100%; overflow-wrap:anywhere }
+.turn img,#attachments img { max-height:140px; max-width:100%; border-radius:6px; display:block; margin:4px auto }
+#attachments img { max-height:40px }
+.turn details { font-size:13px; max-width:100% }
+.turn summary { cursor:pointer; color:var(--muted) }
+@media (max-width:760px) {
+  #playground { width:100vw; height:100dvh; border:none; border-radius:0 }
+  #history { width:100%; border:none }
+  #history:not([hidden]) + .conversation { display:none }
+  .chat-head,.chat-toolbar { padding:8px 10px; flex-wrap:wrap }
+  #chat-account { order:4; flex-basis:100%; max-width:100% }
+  #chat-close { margin-left:auto }
+  .chat-head h2 { font-size:16px }
+  #session-title { flex-basis:100% }
+  .chat-toolbar #quick-new { margin-left:auto }
+  #chat-model { flex-basis:calc(100% - 110px) }
+  .composer-note span:last-child { display:none }
+  #prompt { font-size:16px }
+  #welcome { padding-top:28px }
+}
+[hidden] { display:none !important }
 </style>
 <script src="/admin.js" defer></script>
+<script src="/admin/playground.js" defer></script>
+<script src="/admin/keys.js" defer></script>
 </head>
 <body>
 <main>
 <header>
   <div class="brand"><svg viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M13 4Q7 4 7 10V15Q7 20 2 20Q7 20 7 25V30Q7 36 13 36M27 4Q33 4 33 10V15Q33 20 38 20Q33 20 33 25V30Q33 36 27 36" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M18 21a5 5 0 1 1 4 0l1 7h-6z" fill="currentColor"/></svg>KiroACP</div>
-  <button id="lock" hidden>退出管理</button>
+  <div class="actions">
+    <button id="open-keys" hidden>API Key 管理</button>
+    <button id="open-chat" class="primary" hidden>对话测试</button>
+    <button id="lock" hidden>退出管理</button>
+  </div>
 </header>
 <h1>代理管理</h1>
 <p>查看账号积分与模型倍率，切换会话账号或调整并发上限。</p>
@@ -97,10 +227,34 @@ dialog::backdrop { background:#20214466 }
 <div id="workspace" hidden>
   <section aria-labelledby="accounts-title">
     <div class="actions"><h2 id="accounts-title">会话账号</h2><button id="reload">刷新列表与积分</button></div>
-    <p>切换只影响新请求。删除当前账号后，将恢复 CLI 默认登录。</p>
+    <div class="routing-controls">
+      <label for="routing-mode">账号选择策略</label>
+      <select id="routing-mode" aria-describedby="routing-hint">
+        <option value="priority">优先级模式</option>
+        <option value="balanced">均衡负载</option>
+      </select>
+      <span id="pool-count" class="small"></span>
+    </div>
+    <p id="routing-hint"></p>
+    <small>同一会话优先复用原账号，空闲 60 分钟后重新分配。绑定密钥只使用指定范围内的账号。</small>
     <div id="accounts"></div>
     <small id="dates-note" hidden>时间按本地时区显示。令牌到期后会在使用时自动刷新，不代表订阅到期。</small>
   </section>
+  <dialog id="policy-dialog" aria-labelledby="policy-title">
+    <h2 id="policy-title">账号调度设置</h2>
+    <p id="policy-name" class="small"></p>
+    <form id="policy-form" autocomplete="off">
+      <div class="policy-grid">
+        <label>优先级<input type="number" id="policy-priority" min="0" max="4294967295" step="1" required></label>
+        <label>每分钟请求上限<input type="number" id="policy-rpm" min="0" max="4294967295" step="1" required></label>
+        <label>保留积分<input type="number" id="policy-credits" min="0" step="any" required></label>
+        <label>保留比例（%）<input type="number" id="policy-percent" min="0" max="99.999999" step="any" required></label>
+      </div>
+      <p>优先级数字越小越优先。其余设置填 0 表示不限。两种保留规则取较高值，余额达到底线时暂停分配新请求。</p>
+      <div class="error" id="policy-error" role="alert"></div>
+      <div class="actions"><button type="button" id="cancel-policy">取消</button><button class="primary">保存设置</button></div>
+    </form>
+  </dialog>
   <dialog id="models" aria-labelledby="models-title">
     <div class="actions"><h2 id="models-title">支持模型</h2><button id="close-models" autofocus>关闭</button></div>
     <div id="model-account" class="small"></div>
@@ -135,5 +289,116 @@ dialog::backdrop { background:#20214466 }
   </section>
 </div>
 </main>
+<dialog id="key-panel" aria-labelledby="keys-title">
+  <div class="actions">
+    <h2 id="keys-title">API Key 管理</h2>
+    <div class="actions"><button id="keys-refresh">刷新</button><button id="keys-create" class="primary">创建密钥</button><button id="keys-close">返回管理</button></div>
+  </div>
+  <div class="actions key-connect"><div class="fill"><small>OpenAI 兼容 · Base URL</small><code id="keys-url"></code></div><button id="keys-copy-url">复制地址</button></div>
+  <div class="actions key-tools">
+    <input id="keys-search" type="search" autocomplete="off" aria-label="搜索密钥" placeholder="搜索名称、掩码或绑定账号">
+    <select id="keys-filter" aria-label="筛选密钥状态">
+      <option value="">全部状态</option><option value="active">可用</option><option value="disabled">已禁用</option><option value="expired">已过期</option><option value="exhausted">额度用尽</option><option value="unbound">账号失效</option>
+    </select>
+    <span id="keys-count" class="small"></span>
+  </div>
+  <div id="keys-error" role="alert" class="error"></div>
+  <div id="key-list"></div>
+  <small>主密钥由环境变量管理。对话按次结算，模型列表不计费。测试密钥也会计入用量。</small>
+</dialog>
+<dialog id="key-editor" aria-labelledby="key-title">
+  <h2 id="key-title">创建密钥</h2>
+  <form id="key-form" autocomplete="off">
+    <label for="key-name">名称</label>
+    <input id="key-name" required maxlength="80" placeholder="例如：开发环境">
+    <div class="key-settings">
+      <div><label for="key-expiry">到期时间 <small>本地时间，留空不限</small></label><input type="datetime-local" id="key-expiry" step="1"></div>
+      <div><label for="key-limit">累计额度 <small>留空不限</small></label>
+        <div class="actions"><input id="key-limit" type="number" min="0.000000001" max="1000000000" step="any" placeholder="不限额"><select id="key-unit" aria-label="额度单位"><option value="credits">积分</option><option value="usd">估算美元</option></select></div>
+      </div>
+    </div>
+    <small>限额密钥同一时间只接受一次对话。最后一次可超出余额，结算后将拒绝新请求。</small>
+    <fieldset><legend>绑定账号</legend><div id="key-bindings"></div></fieldset>
+    <small>不选时使用全局策略。绑定多个账号时，只在已选范围内按优先级或均衡策略调度，全部不可用时拒绝请求。</small>
+    <div id="key-edit-error" class="error" role="alert"></div>
+    <div class="actions"><button type="button" id="key-cancel">取消</button><button type="submit" class="primary" id="key-save">创建密钥</button></div>
+  </form>
+</dialog>
+<dialog id="key-confirm" aria-labelledby="key-confirm-title">
+  <h2 id="key-confirm-title">确认操作</h2>
+  <p id="key-confirm-text" class="fill"></p>
+  <div class="actions"><button id="key-no" autofocus>取消</button><button id="key-yes" class="remove">确认</button></div>
+</dialog>
+<dialog id="key-reveal" aria-labelledby="reveal-title">
+  <h2 id="reveal-title">保存你的 API Key</h2>
+  <p>完整密钥仅在这里显示一次。请复制到安全位置，关闭后只能重新生成。</p>
+  <input id="new-secret" aria-label="新密钥" readonly autocomplete="off" spellcheck="false">
+  <div class="actions"><button id="secret-close">我已保存</button><button id="secret-copy" class="primary">复制密钥</button></div>
+</dialog>
+<dialog id="key-usage" aria-labelledby="usage-title">
+  <div class="actions"><h2 id="usage-title">用量明细</h2><button id="usage-close">关闭</button></div>
+  <p>积分优先采用 Kiro 实扣，缺失时按模型估算，不重复乘倍率。美元按未缓存的输入、输出单价估算，不是实际账单。</p>
+  <div id="usage-data"></div>
+</dialog>
+<dialog id="playground" aria-labelledby="chat-title">
+  <div class="chat-head">
+    <button id="history-toggle" aria-controls="history" aria-expanded="true">历史</button>
+    <h2 id="chat-title">对话测试</h2>
+    <span id="chat-key-name" class="small fill" hidden></span>
+    <select id="chat-account" aria-label="测试账号"></select>
+    <button id="chat-close">返回管理</button>
+  </div>
+  <div class="chat-body">
+    <aside id="history" aria-label="会话历史">
+      <button id="new-chat">＋ 新对话</button>
+      <input id="chat-search" type="search" autocomplete="off" aria-label="搜索会话" placeholder="搜索标题或消息">
+      <div id="sessions"></div>
+      <small>仅保留本次登录的对话，刷新或退出后清空。</small>
+      <button id="clear-chats" class="quiet">清空此账号的对话</button>
+    </aside>
+    <div class="conversation">
+      <div class="chat-toolbar">
+        <strong id="session-title">新对话</strong>
+        <button id="rename-chat" class="quiet">重命名</button>
+        <button id="pin-chat" class="quiet">置顶</button>
+        <button id="delete-chat" class="quiet remove">删除</button>
+        <button id="quick-new">＋ 新对话</button>
+      </div>
+      <div id="transcript" tabindex="0" aria-label="对话内容">
+        <div id="welcome">
+          <div class="chat-mark" aria-hidden="true">{<span>…</span>}</div>
+          <h2>想测试哪个模型？</h2>
+          <p>选择账号和模型，输入消息或试试下方示例。不会切换代理的当前账号。</p>
+          <div class="examples">
+            <button>请只回复「连接正常」。</button>
+            <button>用三句话介绍你能做什么。</button>
+            <button>用 Go 写一个反转字符串的函数。</button>
+          </div>
+        </div>
+        <div id="messages" role="log" aria-label="消息"></div>
+      </div>
+      <div class="compose-wrap">
+        <div id="model-status" role="status"></div>
+        <div id="chat-error" class="error" role="alert"></div>
+        <form id="composer" autocomplete="off">
+          <div id="attachments"></div>
+          <textarea id="prompt" rows="2" aria-label="消息内容" placeholder="输入消息，或拖入图片、文本文件…"></textarea>
+          <div class="chat-controls">
+            <input id="chat-files" type="file" multiple hidden>
+            <button type="button" id="attach" title="添加图片或 UTF-8 文本文件，最多 5 个">附件</button>
+            <select id="chat-model" aria-label="测试模型"></select>
+            <button type="button" id="chat-reload" aria-label="刷新模型" title="刷新模型">↻</button>
+            <select id="effort" aria-label="思考力度" title="思考力度需模型支持">
+              <option value="">思考：默认</option><option value="low">低 · low</option><option value="medium">中 · medium</option><option value="high">高 · high</option><option value="xhigh">超高 · xhigh</option><option value="max">最大 · max</option>
+            </select>
+            <button type="submit" class="primary" id="send">发送</button>
+            <button type="button" id="stop" class="remove" hidden>停止生成</button>
+          </div>
+        </form>
+        <div class="composer-note"><span>发送会消耗所选账号的积分</span><span>Enter 发送 · Shift + Enter 换行</span></div>
+      </div>
+    </div>
+  </div>
+</dialog>
 </body>
 </html>

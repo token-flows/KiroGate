@@ -15,6 +15,7 @@ var (
 	ErrAuth          = errors.New("Kiro CLI authentication required")
 	ErrModel         = errors.New("model not offered by this Kiro session")
 	ErrRateLimit     = errors.New("Kiro rate limit reached")
+	ErrQuota         = errors.New("Kiro monthly quota exhausted")
 	errInvalidOption = errors.New("Kiro rejected a session configuration value")
 )
 
@@ -96,7 +97,7 @@ func (r *rpc) handle(p packet, emit func(string) error) error {
 			if err != nil {
 				reply["error"] = object{"code": -32000, "message": "Authentication required"}
 				_ = r.in.Encode(reply)
-				return ErrAuth
+				return errors.Join(ErrAuth, err)
 			}
 			reply["result"] = token
 		case p.Method == "session/request_permission":
@@ -116,6 +117,10 @@ func (r *rpc) handle(p packet, emit func(string) error) error {
 		return nil
 	}
 	if p.Method == "_kiro/error/rate_limit" {
+		var limit struct{ Reason string }
+		if json.Unmarshal(p.Params, &limit) == nil && limit.Reason == "MONTHLY_REQUEST_COUNT" {
+			return ErrQuota
+		}
 		return ErrRateLimit
 	}
 	if p.Method != "session/update" || !r.promptPending {

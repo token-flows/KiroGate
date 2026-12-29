@@ -54,7 +54,9 @@ func TestIdentityAndUsage(t *testing.T) {
 	}
 	var result Result
 	result.metering(json.RawMessage(`{"kind":"context_usage","usagePercentage":2.5,"tokenUsage":{"inputTokens":10,"outputTokens":5}}`))
-	result.metering(json.RawMessage(`{"kind":"turn_completion","promptTurnSummaries":[{"unit":"credit","usage":0.25},{"unit":"credit","usage":0.5}]}`))
+	for range 2 {
+		result.metering(json.RawMessage(`{"kind":"turn_completion","promptTurnSummaries":[{"unit":"credit","usage":0.25},{"unit":"credit","usage":0.5}]}`))
+	}
 	if result.Tokens != nil || result.Credits == nil || *result.Credits != 0.75 {
 		t.Fatalf("unexpected usage: %+v", result)
 	}

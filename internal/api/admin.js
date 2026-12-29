@@ -23,6 +23,15 @@ function lock() {
   balanceQuery?.abort()
   balances.clear()
   closeModels()
+  $('policy-dialog').close()
+  $('policy-name').textContent = $('policy-error').textContent = ''
+  $('policy-form').reset()
+  $('policy-form').onsubmit = null
+  $('routing-mode').onchange = $('open-chat').onclick = null
+  $('pool-count').textContent = $('routing-hint').textContent = ''
+  playground.reset()
+  keyPanel.reset()
+  $('open-keys').hidden = $('open-chat').hidden = true
   $('accounts').replaceChildren()
   $('results').replaceChildren()
   $('notice').textContent = ''
@@ -33,7 +42,7 @@ function lock() {
 
 async function run(action) {
   $('notice').textContent = ''
-  const fields = document.querySelectorAll('button, input, textarea')
+  const fields = document.querySelectorAll('main :is(button,input,textarea,select):enabled')
   fields.forEach(el => { el.disabled = true })
   try {
     await action()
@@ -44,7 +53,7 @@ async function run(action) {
   }
 }
 
-async function api(path = '/accounts', method = 'GET', body, signal) {
+async function adminRequest(path, method = 'GET', body, signal) {
   const res = await fetch('/admin' + path, {
     method, body, signal, redirect: 'error', cache: 'no-store',
     headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'}
@@ -54,9 +63,17 @@ async function api(path = '/accounts', method = 'GET', body, signal) {
     $('notice').textContent = '管理密钥不正确，请使用 ADMIN_API_KEY。'
     throw Error($('notice').textContent)
   }
-  const data = await res.json()
-  if (!res.ok) throw Error(data.error?.message || '请求失败，请刷新列表确认账号状态。')
-  return data
+  if (!res.ok) {
+    const data = await res.json().catch(() => null)
+    const err = Error(data?.error?.message || `请求失败（HTTP ${res.status}）`)
+    err.code = data?.error?.code
+    throw err
+  }
+  return res
+}
+
+async function api(path = '/accounts', method, body, signal) {
+  return (await adminRequest(path, method, body, signal)).json()
 }
 
 function showLimit({maxConcurrency, defaultConcurrency, overridden, maximum}) {
@@ -140,19 +157,20 @@ function showBalance(el, expiresAt, balance, error) {
 // models. A failed balance never blocks the rest of the list.
 async function loadBalances(queue, signal) {
   while (queue.length && !signal.aborted) {
-    const {id, el, expiresAt} = queue.shift()
+    const {id, el, expiresAt, onStatus} = queue.shift()
     try {
       const balance = await api(`/accounts/${id}/balance`, 'GET', undefined, signal)
       if (signal.aborted) return
       balances.set(id, balance)
       showBalance(el, expiresAt, balance)
+      if (balance.routing) onStatus(balance.routing)
     } catch (err) {
       if (!signal.aborted) showBalance(el, expiresAt, null, '积分查询失败：' + err.message)
     }
   }
 }
 
-function modelRow({modelId, modelName, rateMultiplier, supportedInputTypes = [], tokenLimits = {}}) {
+function modelRow(id, {modelId, modelName, rateMultiplier, supportedInputTypes = [], tokenLimits = {}}) {
   const row = node('div', '', 'model')
   const info = node('div', '')
   info.append(node('strong', modelName || modelId))
@@ -162,7 +180,15 @@ function modelRow({modelId, modelName, rateMultiplier, supportedInputTypes = [],
   const tokens = node('div', '', 'tokens')
   const limit = n => n > 0 ? n.toLocaleString('zh-CN') : '—'
   tokens.append(`输入 ${limit(tokenLimits.maxInputTokens)} · 输出 ${limit(tokenLimits.maxOutputTokens)}`, node('small', ' Tokens'))
-  row.append(info, tokens, node('span', rateMultiplier == null ? '—' : rateMultiplier + '×', 'rate'))
+  const actions = node('div', '', 'actions')
+  const test = node('button', '测试')
+  test.setAttribute('aria-label', `测试 ${modelId}`)
+  test.onclick = () => {
+    closeModels()
+    playground.open(id, modelId)
+  }
+  actions.append(node('span', rateMultiplier == null ? '—' : rateMultiplier + '×', 'rate'), test)
+  row.append(info, tokens, actions)
   return row
 }
 
@@ -187,34 +213,120 @@ async function showModels(id, label) {
     if (signal.aborted) return
     $('models-title').textContent += `（${models.length}）`
     if (!models.length) catalog.textContent = '该账号暂未列出可用模型。'
-    else catalog.replaceChildren(...models.map(modelRow))
+    else catalog.replaceChildren(...models.map(model => modelRow(id, model)))
   } catch (err) {
     if (!signal.aborted) catalog.replaceChildren(node('div', '模型查询失败：' + err.message, 'error'))
   }
 }
 
-function render({active, accounts}, refresh = false) {
+const routeReasons = {manual: '已禁用', revoked: '令牌失效', failures: '连续认证失败', quota: '积分已用尽', reserve: '达到保留底线'}
+const routeHealth = {healthy: '正常', warning: '警告', degraded: '降级', unhealthy: '暂时避让'}
+
+function routeInfo(item) {
+  const info = node('div', '', 'route-info')
+  const state = routeReasons[item.disabledReason] || routeHealth[item.health] || '正常'
+  info.append(node('b', 'P' + item.priority), node('span', state, item.disabledReason || item.health !== 'healthy' ? 'error' : 'active'),
+    node('span', `RPM ${item.rpm} / ${item.maxRpm || '不限'}`), node('span', `并发 ${item.inFlight} / 20`),
+    node('span', `成功 ${item.successCount} · 连续失败 ${item.failureCount} · 限流 ${item.throttleCount}`))
+  const reserve = []
+  if (item.reservePercent) reserve.push(item.reservePercent + '%')
+  if (item.reserveCredits) reserve.push(item.reserveCredits + ' 积分')
+  if (reserve.length) info.append(node('span', '保留 ' + reserve.join(' / ')))
+  if (item.lastUsedAt) info.append(dateLine('最近调用', item.lastUsedAt))
+  if (item.quotaReset) info.append(dateLine('预计恢复', item.quotaReset))
+  return info
+}
+
+async function updatePolicy(id, change) {
+  return api(`/accounts/${id}/policy`, 'PUT', JSON.stringify(change))
+}
+
+function editPolicy(item, label) {
+  $('policy-name').textContent = label
+  $('policy-error').textContent = ''
+  $('policy-priority').value = item.priority
+  $('policy-rpm').value = item.maxRpm
+  $('policy-percent').value = item.reservePercent
+  $('policy-credits').value = item.reserveCredits
+  $('policy-form').onsubmit = event => {
+    event.preventDefault()
+    const change = {priority: $('policy-priority').valueAsNumber, maxRpm: $('policy-rpm').valueAsNumber,
+      reservePercent: $('policy-percent').valueAsNumber, reserveCredits: $('policy-credits').valueAsNumber}
+    run(async () => {
+      try {
+        const data = await updatePolicy(item.id, change)
+        $('policy-dialog').close()
+        render(data)
+      } catch (err) {
+        $('policy-error').textContent = err.message
+      }
+    })
+  }
+  $('policy-dialog').showModal()
+}
+$('cancel-policy').onclick = () => $('policy-dialog').close()
+
+function render({active, accounts, mode}, refresh = false) {
   balanceQuery?.abort()
+  const picker = $('routing-mode')
+  picker.value = mode
+  picker.onchange = () => run(async () => {
+    try {
+      render(await api('/config/load-balancing', 'PUT', JSON.stringify({mode: picker.value})))
+    } catch (err) {
+      picker.value = mode
+      throw err
+    }
+  })
+  function showCount() {
+    $('pool-count').textContent = `可用 ${accounts.filter(a => !a.disabledReason).length} / ${accounts.length} 个导入账号`
+  }
+  showCount()
+  $('routing-hint').textContent = !active ? '当前使用 CLI 默认登录。选择一个导入账号即可启用账号池。' : mode === 'balanced'
+    ? '新会话在可用账号之间轮询，不区分优先级。'
+    : '优先使用首选账号，不可用时按优先级从小到大选择，同级轮询。'
   balanceQuery = new AbortController()
   const queue = []
   const list = $('accounts')
   list.replaceChildren()
   $('dates-note').hidden = !accounts.length
   const cli = {id: '', name: 'CLI 默认登录', provider: '由 kiro-cli 管理，无法查询账号额度与倍率'}
-  for (const {id, name, provider, expiresAt} of [...accounts, cli]) {
+  const choices = [...accounts, cli]
+  playground.setAccounts(choices, active)
+  keyPanel.setAccounts(choices, active)
+  $('open-keys').hidden = $('open-chat').hidden = false
+  $('open-chat').onclick = () => {
+    const preferred = choices.find(c => c.id === active && !c.disabledReason) || choices.find(c => !c.disabledReason)
+    playground.open(preferred.id)
+  }
+  for (const item of choices) {
+    const {id, name, provider, expiresAt, disabledReason} = item
     const label = name || '账号 ' + id.slice(0, 6)
     const row = node('div', '', 'row')
     const info = node('div', '', 'fill')
     info.append(node('strong', label), node('div', provider || 'Social', 'small'))
     row.append(info)
-    if (active === id) row.append(node('span', '使用中', 'active'))
+    if (active === id && (!id || mode === 'priority')) row.append(node('span', id ? '首选' : '使用中', 'active'))
+    const chat = node('button', '对话')
+    chat.disabled = !!disabledReason
+    chat.onclick = () => playground.open(id)
+    row.append(chat)
     if (id) {
       const models = node('button', '支持模型')
       models.onclick = () => showModels(id, label)
-      row.append(models)
+      const policy = node('button', '调度设置')
+      policy.onclick = () => editPolicy(item, label)
+      const toggle = node('button', item.disabled ? '启用' : '禁用')
+      toggle.onclick = () => run(async () => render(await updatePolicy(id, {disabled: !item.disabled})))
+      row.append(models, policy, toggle)
+      if (!item.disabled && (item.failureCount || ['failures', 'revoked'].includes(disabledReason))) {
+        const reset = node('button', '重置异常')
+        reset.onclick = () => run(async () => render(await updatePolicy(id, {reset: true})))
+        row.append(reset)
+      }
     }
-    if (active !== id) {
-      const use = node('button', '切换')
+    if (active !== id && !disabledReason && (!id || !active || mode === 'priority')) {
+      const use = node('button', !id ? '切换到 CLI' : mode === 'balanced' ? '启用账号池' : '设为首选')
       use.onclick = () => run(async () => render(await api(`/accounts/${id || 'cli'}/activate`, 'POST')))
       row.append(use)
     }
@@ -230,10 +342,24 @@ function render({active, accounts}, refresh = false) {
         }
       }
       const el = node('div', '', 'balance')
-      row.append(remove, el)
+      row.append(remove, routeInfo(item), el)
       if (refresh) balances.delete(id)
-      showBalance(el, expiresAt, balances.get(id))
-      if (!balances.has(id)) queue.push({id, el, expiresAt})
+      if (item.disabled || disabledReason === 'revoked') {
+        el.append(node('span', '暂停自动查询积分'), dateLine('令牌到期', expiresAt))
+      } else {
+        showBalance(el, expiresAt, balances.get(id))
+        if (!balances.has(id)) queue.push({id, el, expiresAt, onStatus(status) {
+          const changed = item.disabledReason !== status.disabledReason
+          Object.assign(item, {disabledReason: null, quotaReset: null}, status)
+          row.querySelector('.route-info').replaceWith(routeInfo(item))
+          if (changed) {
+            chat.disabled = !!item.disabledReason
+            showCount()
+            playground.setAccounts(choices, active)
+            keyPanel.setAccounts(choices, active)
+          }
+        }})
+      }
     }
     list.append(row)
   }
@@ -253,7 +379,8 @@ function selectFiles(files) {
 // KAM exports may contain unrelated private data. Strip everything except the
 // fields needed by the importer, even when the user pastes a whole backup.
 const fields = ['email', 'nickname', 'idp', 'provider', 'authMethod', 'refreshToken', 'clientId', 'clientSecret',
-  'clientIdHash', 'region', 'authRegion', 'apiRegion', 'profileArn', 'tokenEndpoint', 'issuerUrl', 'scopes', 'disabled']
+  'clientIdHash', 'region', 'authRegion', 'apiRegion', 'profileArn', 'tokenEndpoint', 'issuerUrl', 'scopes', 'disabled',
+  'priority', 'maxRpm', 'reservePercent', 'reserveCredits']
 function pickFields(row, names) {
   const out = {}
   for (const name of names) {
@@ -272,7 +399,7 @@ function pickFields(row, names) {
 }
 function importRow(row) {
   if (row?.credentials === undefined) return pickFields(row, fields)
-  const out = pickFields(row, ['email', 'nickname', 'idp', 'provider', 'profileArn', 'disabled'])
+  const out = pickFields(row, ['email', 'nickname', 'idp', 'provider', 'profileArn', 'disabled', 'priority', 'maxRpm', 'reservePercent', 'reserveCredits'])
   out.credentials = pickFields(row.credentials, fields)
   return out
 }

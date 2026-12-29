@@ -25,6 +25,7 @@ type Balance struct {
 	NextResetAt       float64        `json:"nextResetAt,omitempty"`
 	Expirations       []CreditExpiry `json:"expirations,omitempty"`
 	TokenExpiresAt    time.Time      `json:"tokenExpiresAt"`
+	Routing           *Status        `json:"routing,omitempty"`
 }
 
 type CreditExpiry struct {
@@ -150,7 +151,7 @@ func (s *Store) accountQuery(req *http.Request, c credential, result any) error 
 	return nil
 }
 
-func (s *Store) Balance(ctx context.Context, id string) (Balance, error) {
+func (s *Store) fetchBalance(ctx context.Context, id string) (Balance, error) {
 	c, err := s.current(ctx, id)
 	if err != nil {
 		return Balance{}, err
@@ -233,5 +234,10 @@ func (s *Store) Models(ctx context.Context, id string) (ModelCatalog, error) {
 		return ModelCatalog{}, errors.New("Kiro 未返回模型列表")
 	}
 	catalog.Models = slices.DeleteFunc(catalog.Models, func(m Model) bool { return strings.TrimSpace(m.ID) == "" })
+	ids := make([]string, 0, len(catalog.Models))
+	for _, m := range catalog.Models {
+		ids = append(ids, m.ID)
+	}
+	s.observeModels(id, ids, false)
 	return catalog, nil
 }

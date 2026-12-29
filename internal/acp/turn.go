@@ -48,6 +48,7 @@ type Call struct {
 }
 
 type Result struct {
+	Model      string   `json:"-"` // selected model for billing the kiro-default alias
 	StopReason string   `json:"stopReason"`
 	Call       *Call    `json:"-"`
 	Credits    *float64 `json:"-"`
@@ -90,12 +91,13 @@ func (result *Result) metering(meta json.RawMessage) {
 	if json.Unmarshal(meta, &turn) != nil || turn.Kind != "turn_completion" {
 		return
 	}
+	// A turn_completion is a snapshot for this prompt, not a delta. Sum its
+	// credit entries once even if the CLI repeats or revises the snapshot.
+	var total float64
 	for _, s := range turn.Summaries {
 		if s.Unit == "credit" && s.Usage != nil && *s.Usage >= 0 {
-			if result.Credits == nil {
-				result.Credits = new(float64)
-			}
-			*result.Credits += *s.Usage
+			total += *s.Usage
+			result.Credits = &total
 		}
 	}
 	result.readTokens(turn.TokenUsage)

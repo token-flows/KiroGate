@@ -31,6 +31,8 @@ type input struct {
 	Region, AuthRegion, APIRegion, ProfileARN          string
 	TokenEndpoint, IssuerURL                           string
 	Disabled                                           bool
+	Priority, MaxRPM                                   uint32
+	ReservePercent, ReserveCredits                     float64
 	Credentials, Scopes                                json.RawMessage
 }
 
@@ -50,9 +52,13 @@ func parseInput(raw json.RawMessage) (credential, error) {
 		in.Provider = cmp.Or(in.Provider, outer.Idp, outer.Provider)
 		in.ProfileARN = cmp.Or(in.ProfileARN, outer.ProfileARN)
 		in.Disabled = in.Disabled || outer.Disabled
+		in.Priority, in.MaxRPM = cmp.Or(outer.Priority, in.Priority), cmp.Or(outer.MaxRPM, in.MaxRPM)
+		in.ReservePercent = cmp.Or(outer.ReservePercent, in.ReservePercent)
+		in.ReserveCredits = cmp.Or(outer.ReserveCredits, in.ReserveCredits)
 	}
 	c := credential{
-		Email: strings.TrimSpace(in.Email), Nickname: strings.TrimSpace(in.Nickname),
+		Policy: Policy{Priority: in.Priority, MaxRPM: in.MaxRPM, ReservePercent: in.ReservePercent, ReserveCredits: in.ReserveCredits},
+		Email:  strings.TrimSpace(in.Email), Nickname: strings.TrimSpace(in.Nickname),
 		RefreshToken: strings.TrimSpace(in.RefreshToken), ClientID: strings.TrimSpace(in.ClientID),
 		ClientSecret: strings.TrimSpace(in.ClientSecret),
 		Region:       cmp.Or(strings.TrimSpace(in.AuthRegion), strings.TrimSpace(in.Region), "us-east-1"),
@@ -60,6 +66,8 @@ func parseInput(raw json.RawMessage) (credential, error) {
 	}
 	c.ProfileARN = strings.TrimSpace(in.ProfileARN)
 	switch {
+	case !c.Policy.valid():
+		return c, ErrPolicy
 	case in.Disabled:
 		return c, errors.New("账号已禁用，请确认后再导入")
 	case c.RefreshToken == "" || strings.Contains(c.RefreshToken, "...") || strings.ContainsAny(c.RefreshToken, " \t\r\n"):

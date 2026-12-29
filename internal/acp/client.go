@@ -38,6 +38,10 @@ func (c Client) Chat(ctx context.Context, req Request, emit func(string) error) 
 	var result Result
 	err := c.withSession(ctx, req, func(r *rpc, cfg sessionConfig) error {
 		r.turn = &result
+		result.Model = req.Model
+		if req.Model == DefaultModel {
+			result.Model, _ = cfg.values("model")
+		}
 		if err := r.configure(cfg, req); err != nil {
 			return err
 		}
@@ -177,5 +181,9 @@ func (c Client) withSession(ctx context.Context, req Request, fn func(*rpc, sess
 		return errors.New("missing ACP sessionId")
 	}
 	r.sessionID = cfg.SessionID
+	if c.Accounts != nil {
+		_, models := cfg.values("model")
+		c.Accounts.ObserveModels(ctx, models)
+	}
 	return fn(r, cfg)
 }

@@ -90,6 +90,12 @@ func (s *Store) post(ctx context.Context, endpoint, contentType string, body []b
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusBadRequest && bearer == "" {
+			var failure struct{ Error string }
+			if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&failure) == nil && failure.Error == "invalid_grant" {
+				return ErrRevoked
+			}
+		}
 		return fmt.Errorf("认证服务返回 HTTP %d，请检查凭据和区域", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

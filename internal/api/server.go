@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"kiroacp/internal/accounts"
 	"kiroacp/internal/acp"
 )
 
@@ -29,6 +30,7 @@ type Backend interface {
 type Server struct {
 	*http.ServeMux
 	backend Backend
+	keys    *keyStore
 	key     string
 	timeout time.Duration
 
@@ -71,19 +73,68 @@ func New(backend Backend, key string, timeout time.Duration, concurrency int) *S
 		w.Header().Set("Content-Type", "application/yaml")
 		w.Write(spec)
 	})
-	mux.HandleFunc("GET /v1/models", s.protected(s.models))
-	mux.HandleFunc("POST /v1/chat/completions", s.protected(s.chat))
+	mux.HandleFunc("GET /v1/models", s.proxyEndpoint(s.models))
+	mux.HandleFunc("POST /v1/chat/completions", s.proxyEndpoint(s.chat))
 	return s
 }
 
-func (s *Server) protected(next http.HandlerFunc) http.HandlerFunc {
+func unauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	writeJSON(w, 401, apiError("authentication_error", "invalid_api_key", "Missing or invalid API key."))
+}
+
+func bearer(r *http.Request) string {
+	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return token
+}
+
+func (s *Server) proxyEndpoint(next http.HandlerFunc) http.HandlerFunc {
+	limited := s.limited(next)
 	return func(w http.ResponseWriter, r *http.Request) {
-		scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-		if !ok || !strings.EqualFold(scheme, "Bearer") || s.key == "" || subtle.ConstantTimeCompare([]byte(token), []byte(s.key)) != 1 {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeJSON(w, 401, apiError("authentication_error", "invalid_api_key", "Missing or invalid proxy API key."))
+		token := bearer(r)
+		if s.key == "" || token == "" {
+			unauthorized(w)
 			return
 		}
+		id, secret := primaryID, ""
+		if subtle.ConstantTimeCompare([]byte(token), []byte(s.key)) != 1 {
+			if s.keys == nil || !strings.HasPrefix(token, keyPrefix) {
+				unauthorized(w)
+				return
+			}
+			id, _, _ = strings.Cut(strings.TrimPrefix(token, keyPrefix), ".")
+			secret = token
+		}
+		if s.keys == nil {
+			limited(w, r)
+			return
+		}
+		s.keys.serve(w, r, id, secret, limited)
+	}
+}
+
+func (s *Server) protected(next http.HandlerFunc) http.HandlerFunc {
+	return s.protectedWithKey(s.key, next)
+}
+
+// The playground authenticates as admin but runs under the same live limit
+// and timeout as /v1. It must not consume the slots reserved for management.
+func (s *Server) protectedWithKey(key string, next http.HandlerFunc) http.HandlerFunc {
+	limited := s.limited(next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if key == "" || subtle.ConstantTimeCompare([]byte(bearer(r)), []byte(key)) != 1 {
+			unauthorized(w)
+			return
+		}
+		limited(w, r)
+	}
+}
+
+func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.acquire() {
 			w.Header().Set("Retry-After", "1")
 			writeJSON(w, 429, apiError("rate_limit_error", "server_busy", "Too many concurrent Kiro requests."))
@@ -99,7 +150,7 @@ func (s *Server) protected(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
-	ids, err := s.backend.Models(r.Context())
+	ids, err := s.routedModels(r.Context())
 	if err != nil {
 		backendError(r.Context(), w, nil, err)
 		return
@@ -146,25 +197,48 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	turn.OnIgnored = func(names []string) { w.Header().Set("X-Kiro-Ignored-Parameters", strings.Join(names, ", ")) }
 	c := newCompletion(w, req, stops)
-	result, err := s.backend.Chat(r.Context(), turn, c.emit)
+	scope, _ := r.Context().Value(billingKey{}).(keyScope)
+	keyID := scope.id
+	var output tokenCounter
+	emit := c.emit
+	if keyID != "" {
+		emit = func(text string) error {
+			output.append(text)
+			return c.emit(text)
+		}
+	}
+	result, accountID, err := s.routedChat(w, r, &req, turn, emit)
 	if errors.Is(err, errStop) {
 		result.StopReason = "end_turn"
 	} else if err != nil {
 		backendError(r.Context(), w, c, err)
 		return
 	}
+	var reason string
 	switch result.StopReason {
 	case "end_turn":
-		c.finish("stop", result)
+		reason = "stop"
 	case "max_tokens", "max_turn_requests":
-		c.finish("length", result)
+		reason = "length"
 	case "refusal":
-		c.finish("content_filter", result)
+		reason = "content_filter"
 	case "tool_calls":
-		c.finish("tool_calls", result)
+		reason = "tool_calls"
 	default:
 		backendError(r.Context(), w, c, errors.New("unexpected ACP stop reason"))
+		return
 	}
+	// Settle once, independently of stream_options. Failed or cancelled
+	// backend turns never reach this point. Estimates stay out of /v1 usage.
+	if keyID != "" {
+		model := result.Model
+		if model == "" {
+			model = turn.Model
+		}
+		delta := bill(model, &req, turn.Functions, output, result)
+		s.keys.record(keyID, charge{usage: delta, Model: model, AccountID: accountID, At: time.Now().UTC(), Stream: req.Stream})
+	}
+	c.finish(reason, result)
 }
 
 func backendError(ctx context.Context, w http.ResponseWriter, c *completion, err error) {
@@ -181,6 +255,14 @@ func backendError(ctx context.Context, w http.ResponseWriter, c *completion, err
 		status, body = 502, apiError("server_error", "tool_choice_not_satisfied", err.Error())
 	case errors.Is(err, acp.ErrModel):
 		status, body = 404, apiError("invalid_request_error", "model_not_found", "Model unavailable. See GET /v1/models.")
+	case errors.Is(err, accounts.ErrUnavailable):
+		status, body = 403, apiError("permission_error", "key_unbound", "No bound account is available.")
+	case errors.Is(err, accounts.ErrBusy):
+		status, body = 429, apiError("rate_limit_error", "accounts_busy", "All eligible accounts are busy.")
+	case errors.Is(err, accounts.ErrDisabled):
+		status, body = 503, apiError("server_error", "accounts_disabled", "No enabled account is available.")
+	case errors.Is(err, accounts.ErrDepleted), errors.Is(err, acp.ErrQuota):
+		status, body = 402, apiError("insufficient_quota", "accounts_depleted", "Account quota exhausted or reserved.")
 	case errors.Is(err, acp.ErrAuth):
 		status, body = 503, apiError("server_error", "kiro_auth_required", "Check the active imported account or run kiro-cli login for the proxy service account.")
 	case errors.Is(err, acp.ErrRateLimit):

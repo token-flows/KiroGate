@@ -107,8 +107,11 @@ func TestImportAndSwitch(t *testing.T) {
 	if err := s.Delete(list[1].ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := second(); !errors.Is(err, ErrNotFound) || s.Session(ctx) != nil {
+	if _, err := second(); !errors.Is(err, ErrNotFound) {
 		t.Fatal("deleted identity still in use")
+	}
+	if active, _ := s.List(); active != list[0].ID {
+		t.Fatal("deleting the preferred account should select a remaining account")
 	}
 	if err := s.Activate(list[1].ID); !errors.Is(err, ErrNotFound) {
 		t.Fatal("selected missing identity")

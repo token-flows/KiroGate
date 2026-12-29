@@ -25,6 +25,116 @@ paths:
                 type: object
                 properties:
                   status: {type: string, enum: [ok]}
+  /admin/api-keys:
+    get:
+      operationId: listAPIKeys
+      security: [{adminAuth: []}]
+      responses:
+        '200':
+          description: Masked sub-keys and the environment-managed primary key. Never returns secrets or hashes.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  keys: {type: array, items: {$ref: '#/components/schemas/KeySummary'}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createAPIKey
+      security: [{adminAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/KeyPolicy'}
+                - {type: object, required: [name]}
+      responses:
+        '201': {$ref: '#/components/responses/IssuedKey'}
+        default: {$ref: '#/components/responses/Error'}
+  /admin/api-keys/{id}:
+    parameters: [{$ref: '#/components/parameters/KeyID'}]
+    put:
+      operationId: updateAPIKey
+      security: [{adminAuth: []}]
+      description: Change only supplied fields. Null clears expiry, limit or bindings. The primary key is read-only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/KeyPolicy'}
+      responses:
+        '200': {description: Updated key summary in item.}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteAPIKey
+      security: [{adminAuth: []}]
+      responses:
+        '200': {description: Sub-key revoked and its usage removed.}
+        default: {$ref: '#/components/responses/Error'}
+  /admin/api-keys/{id}/rotate:
+    parameters: [{$ref: '#/components/parameters/KeyID'}]
+    post:
+      operationId: rotateAPIKey
+      security: [{adminAuth: []}]
+      description: Immediately invalidate the prior secret while preserving policy and usage.
+      responses:
+        '200': {$ref: '#/components/responses/IssuedKey'}
+        default: {$ref: '#/components/responses/Error'}
+  /admin/api-keys/{id}/usage:
+    parameters: [{$ref: '#/components/parameters/KeyID'}]
+    get:
+      operationId: getAPIKeyUsage
+      security: [{adminAuth: []}]
+      responses:
+        '200':
+          description: Cumulative totals by model plus the latest 50 completed turns. No prompts or replies are stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  usage: {$ref: '#/components/schemas/KeyUsage'}
+                  byModel: {type: object, nullable: true, additionalProperties: {$ref: '#/components/schemas/KeyUsage'}}
+                  recent:
+                    type: array
+                    nullable: true
+                    items:
+                      allOf:
+                        - {$ref: '#/components/schemas/KeyUsage'}
+                        - type: object
+                          properties:
+                            at: {type: string, format: date-time}
+                            accountId: {type: string, description: Account that completed this turn or cli.}
+                            model: {type: string}
+                            stream: {type: boolean}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: resetAPIKeyUsage
+      security: [{adminAuth: []}]
+      responses:
+        '200': {description: Clear totals and history and restore the entire spending limit.}
+        default: {$ref: '#/components/responses/Error'}
+  /admin/api-keys/{id}/models:
+    parameters: [{$ref: '#/components/parameters/KeyID'}]
+    get:
+      operationId: testAPIKeyModels
+      security: [{adminAuth: []}]
+      description: Apply the selected key's binding and limits without exposing its secret.
+      responses:
+        '200': {$ref: '#/paths/~1v1~1models/get/responses/200'}
+        default: {$ref: '#/components/responses/Error'}
+  /admin/api-keys/{id}/chat/completions:
+    parameters: [{$ref: '#/components/parameters/KeyID'}]
+    post:
+      operationId: testAPIKeyChat
+      security: [{adminAuth: []}]
+      description: Test with the selected key's account and budget. Charges count towards its usage.
+      requestBody: {$ref: '#/paths/~1v1~1chat~1completions/post/requestBody'}
+      responses:
+        '200': {$ref: '#/paths/~1v1~1chat~1completions/post/responses/200'}
+        default: {$ref: '#/components/responses/Error'}
   /admin/concurrency:
     get:
       operationId: getConcurrency
@@ -102,6 +212,54 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Accounts'}
         default: {$ref: '#/components/responses/Error'}
+  /admin/config/load-balancing:
+    get:
+      operationId: getLoadBalancingMode
+      security: [{adminAuth: []}]
+      responses:
+        '200':
+          description: Current account selection strategy.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RoutingMode'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: setLoadBalancingMode
+      security: [{adminAuth: []}]
+      description: Apply the strategy to new sessions and save it with the imported accounts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RoutingMode'}
+      responses:
+        '200': {$ref: '#/components/responses/Accounts'}
+        default: {$ref: '#/components/responses/Error'}
+  /admin/accounts/{id}/policy:
+    put:
+      operationId: setAccountPolicy
+      security: [{adminAuth: []}]
+      description: Update supplied fields only. The larger of the fixed and percentage reserves applies. Zero disables a limit.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}, description: Imported account ID.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              additionalProperties: false
+              properties:
+                priority: {type: integer, minimum: 0, maximum: 4294967295}
+                maxRpm: {type: integer, minimum: 0, maximum: 4294967295}
+                reservePercent: {type: number, minimum: 0, maximum: 100, exclusiveMaximum: true}
+                reserveCredits: {type: number, minimum: 0}
+                disabled: {type: boolean}
+                reset: {type: boolean, description: Clear automatic failure state. Manual disabling and credit reserves still apply.}
+      responses:
+        '200': {$ref: '#/components/responses/Accounts'}
+        default: {$ref: '#/components/responses/Error'}
   /admin/accounts/{id}/balance:
     get:
       operationId: getAccountBalance
@@ -123,6 +281,7 @@ paths:
                   remaining: {type: number, minimum: 0}
                   nextResetAt: {type: number, description: 'Credit reset time in Unix seconds, not a subscription expiry.'}
                   tokenExpiresAt: {type: string, format: date-time, description: Access token expiry after any refresh.}
+                  routing: {type: object, description: Scheduling counters and availability after reconciling the balance.}
                   expirations:
                     type: array
                     items:
@@ -182,6 +341,27 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Accounts'}
         default: {$ref: '#/components/responses/Error'}
+  /admin/playground/{id}/models:
+    get:
+      operationId: listPlaygroundModels
+      security: [{adminAuth: []}]
+      description: Discover available ACP models without changing the proxy's active account. Shares the proxy concurrency limit.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}, description: 'Imported account ID or cli for the default CLI login.'}
+      responses:
+        '200': {$ref: '#/paths/~1v1~1models/get/responses/200'}
+        default: {$ref: '#/components/responses/Error'}
+  /admin/playground/{id}/chat/completions:
+    post:
+      operationId: createPlaygroundCompletion
+      security: [{adminAuth: []}]
+      description: Same chat protocol and limits as /v1/chat/completions, scoped to the selected test account. Uses real credits.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}, description: 'Imported account ID or cli for the default CLI login.'}
+      requestBody: {$ref: '#/paths/~1v1~1chat~1completions/post/requestBody'}
+      responses:
+        '200': {$ref: '#/paths/~1v1~1chat~1completions/post/responses/200'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/models:
     get:
       operationId: listModels
@@ -209,7 +389,13 @@ paths:
   /v1/chat/completions:
     post:
       operationId: createChatCompletion
+      parameters:
+        - {name: X-Session-ID, in: header, schema: {type: string}, description: 'Optional sticky account hint, scoped to this key for 60 minutes of inactivity.'}
+        - {name: X-Conversation-ID, in: header, schema: {type: string}, description: Used if X-Session-ID is absent.}
       description: >-
+        Account routing prefers an existing healthy session binding, then applies priority or balanced selection.
+        Without session headers the hint is derived from prompt_cache_key, user, or system and first user message plus tool names.
+        This does not store chat history. A failed attempt can switch accounts only within the authorized pool and before output.
         One choice; at least one user message. Maximum JSON body 24 MiB.
         User images: PNG, JPEG, GIF or WebP; up to 10, each under 10 MB, combined 16 MiB.
         Use a vision-capable model. Text-only models may replace images with placeholders.
@@ -225,6 +411,8 @@ paths:
               required: [messages]
               properties:
                 model: {type: string, default: kiro-default}
+                prompt_cache_key: {type: string, description: Optional session routing hint.}
+                user: {type: string, description: Fallback session routing hint.}
                 messages:
                   type: array
                   minItems: 1
@@ -393,7 +581,59 @@ paths:
 
         default: {$ref: '#/components/responses/Error'}
 components:
+  parameters:
+    KeyID: {name: id, in: path, required: true, schema: {type: string}, description: 'Key ID, not the bearer secret. primary identifies PROXY_API_KEY.'}
   schemas:
+    RoutingMode:
+      type: object
+      required: [mode]
+      properties:
+        mode: {type: string, enum: [priority, balanced], default: priority}
+    KeyPolicy:
+      type: object
+      properties:
+        name: {type: string, minLength: 1, maxLength: 80}
+        enabled: {type: boolean, default: true}
+        expiresAt: {type: string, format: date-time, nullable: true}
+        spendingLimit:
+          type: number
+          minimum: 0.000000001
+          maximum: 1000000000
+          nullable: true
+          description: Cumulative limit in limitUnit. One pending chat per limited key. The last turn may overshoot before new requests are blocked.
+        limitUnit: {type: string, enum: [credits, usd], default: credits}
+        boundCredentialIds:
+          type: array
+          nullable: true
+          uniqueItems: true
+          items: {type: string}
+          description: Imported IDs or cli. Empty uses the global strategy. A non-empty list strictly limits selection, session affinity and retries to these accounts. No survivors denies access.
+    KeyUsage:
+      type: object
+      description: >-
+        Completed chats only. Prices are estimates per million input/output tokens in USD.
+        Opus 5/25, Haiku 1/5, Haiku 5.5 0.1/0.5 (0.5/2.5 above 100k input), otherwise 3/15.
+        Missing tokens are estimated from text and tool data using local cl100k_base, excluding image bytes.
+        Credits use Kiro metering when present, otherwise USD times 1.90 for Opus 4.5/4.6,
+        2.36 for other Opus and Fable, or 1.43 otherwise. Catalog multipliers are not reapplied.
+      properties:
+        requests: {type: integer, format: int64}
+        inputTokens: {type: integer, format: int64}
+        outputTokens: {type: integer, format: int64}
+        costNanos: {type: integer, format: int64, description: Estimated USD in billionths.}
+        creditsNanos: {type: integer, format: int64, description: Charged credits in billionths.}
+        estimatedCredits: {type: integer, description: Number of turns with estimated credits.}
+        estimatedTokens: {type: integer, description: Number of turns with estimated token counts.}
+    KeySummary:
+      allOf:
+        - {$ref: '#/components/schemas/KeyPolicy'}
+        - type: object
+          properties:
+            id: {type: string}
+            masked: {type: string}
+            createdAt: {type: string, format: date-time}
+            lastUsedAt: {type: string, format: date-time}
+            usage: {$ref: '#/components/schemas/KeyUsage'}
     Function:
       type: object
       required: [name]
@@ -416,9 +656,18 @@ components:
         type: {type: string, enum: [function]}
         function: {$ref: '#/components/schemas/FunctionCall'}
   securitySchemes:
-    bearerAuth: {type: http, scheme: bearer}
+    bearerAuth: {type: http, scheme: bearer, description: 'PROXY_API_KEY or an active managed API key when admin is enabled.'}
     adminAuth: {type: http, scheme: bearer, description: Separate ADMIN_API_KEY}
   responses:
+    IssuedKey:
+      description: Save this secret now. It is never returned by the list or usage endpoints.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              key: {type: string}
+              item: {$ref: '#/components/schemas/KeySummary'}
     Concurrency:
       description: Effective request limit, environment fallback and supported override range.
       content:
@@ -438,7 +687,8 @@ components:
           schema:
             type: object
             properties:
-              active: {type: string}
+              active: {type: string, description: 'Preferred account in priority mode. Empty selects CLI only for unrestricted keys.'}
+              mode: {type: string, enum: [priority, balanced]}
               accounts:
                 type: array
                 items:
@@ -447,11 +697,27 @@ components:
                     id: {type: string}
                     name: {type: string}
                     provider: {type: string}
+                    priority: {type: integer, minimum: 0}
+                    maxRpm: {type: integer, minimum: 0}
+                    reservePercent: {type: number}
+                    reserveCredits: {type: number}
+                    disabled: {type: boolean, description: Manual disable switch.}
+                    disabledReason: {type: string, enum: [manual, revoked, failures, quota, reserve]}
+                    health: {type: string, enum: [healthy, warning, degraded, unhealthy, disabled]}
+                    rpm: {type: integer}
+                    inFlight: {type: integer, maximum: 20}
+                    successCount: {type: integer}
+                    failureCount: {type: integer}
+                    throttleCount: {type: integer}
+                    quotaReset: {type: string, format: date-time}
+                    lastUsedAt: {type: string, format: date-time}
                     expiresAt: {type: string, format: date-time, description: 'Refreshable access token expiry, not a subscription expiry.'}
     Error:
       description: >-
-        400 invalid input, 401 invalid proxy key, 404 unknown model, 413 input too large,
-        429 busy or rate-limited, 502 CLI failure, 503 Kiro login required, 504 timeout.
+        400 invalid input, 401 invalid key, 402 exhausted or reserved account credits,
+        403 disabled, expired, exhausted or unavailable binding,
+        404 missing key, account or model, 409 pending settlement, 413 input too large,
+        429 busy or rate-limited, 502 CLI failure, 503 login or usage storage unavailable, 504 timeout.
         After an SSE stream starts, errors are sent as a data event before [DONE].
       content:
         application/json:

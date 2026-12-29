@@ -11,8 +11,10 @@ import (
 )
 
 type chatRequest struct {
-	Model    string `json:"model"`
-	Messages []struct {
+	Model          string `json:"model"`
+	User           string `json:"user"`
+	PromptCacheKey string `json:"prompt_cache_key"`
+	Messages       []struct {
 		Role         string          `json:"role"`
 		Content      json.RawMessage `json:"content"`
 		ToolCalls    []toolCall      `json:"tool_calls"`
