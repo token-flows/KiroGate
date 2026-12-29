@@ -18,11 +18,19 @@ var adminJS []byte
 
 // RegisterAdmin is opt-in. Neither a proxy bearer key nor a public page load
 // grants access to account metadata or permits changing the service identity.
-func RegisterAdmin(mux *http.ServeMux, key string, store *accounts.Store) {
+func RegisterAdmin(mux *Server, key string, store *accounts.Store, limitPath string) error {
 	if key == "" {
-		return
+		return nil
 	}
-	admin := &server{key: key, timeout: 5 * time.Minute, slots: make(chan struct{}, 3)}
+	// Management remains available even when every proxy slot is occupied.
+	admin := &Server{ServeMux: mux.ServeMux, key: key, timeout: 5 * time.Minute, limit: 3}
+	settings, err := mux.concurrencyHandler(limitPath)
+	if err != nil {
+		return err
+	}
+	for _, method := range []string{"GET", "PUT", "DELETE"} {
+		mux.HandleFunc(method+" /admin/concurrency", admin.protected(settings))
+	}
 	page := func(kind string, body []byte) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", kind+"; charset=utf-8")
@@ -82,4 +90,5 @@ func RegisterAdmin(mux *http.ServeMux, key string, store *accounts.Store) {
 	}
 	mux.HandleFunc("POST /admin/accounts/{id}/activate", change(store.Activate))
 	mux.HandleFunc("DELETE /admin/accounts/{id}", change(store.Delete))
+	return nil
 }

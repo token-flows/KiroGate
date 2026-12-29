@@ -39,8 +39,8 @@ async function run(action) {
   }
 }
 
-async function api(path = '', method = 'GET', body) {
-  const res = await fetch('/admin/accounts' + path, {
+async function api(path = '/accounts', method = 'GET', body) {
+  const res = await fetch('/admin' + path, {
     method, body, redirect: 'error', cache: 'no-store',
     headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'}
   })
@@ -52,6 +52,37 @@ async function api(path = '', method = 'GET', body) {
   if (!res.ok) throw Error(data.error?.message || '请求失败，请刷新列表确认账号状态。')
   return data
 }
+
+function showLimit({maxConcurrency, defaultConcurrency, overridden, maximum}) {
+  $('limit').max = maximum
+  $('limit').value = maxConcurrency
+  $('range').textContent = `（1–${maximum}）`
+  $('effective').textContent = `当前上限 ${maxConcurrency} · ${overridden ? '管理页设置' : '环境默认值'}`
+  $('reset-limit').textContent = `恢复默认（${defaultConcurrency}）`
+  $('reset-limit').hidden = !overridden
+  $('limit-result').textContent = ''
+}
+
+function changeLimit(reset) {
+  const input = $('limit')
+  if (!reset && !input.reportValidity()) return
+  const body = reset ? undefined : JSON.stringify({maxConcurrency: input.valueAsNumber})
+  $('limit-result').textContent = ''
+  run(async () => {
+    const settings = await api('/concurrency', reset ? 'DELETE' : 'PUT', body)
+    showLimit(settings)
+    $('limit-result').textContent = reset
+      ? `已恢复默认上限 ${settings.maxConcurrency}。`
+      : `已保存，新请求立即按 ${settings.maxConcurrency} 并发处理。重启后仍然有效。`
+  })
+}
+
+$('limit').oninput = () => { $('limit-result').textContent = '' }
+$('limit-form').onsubmit = event => {
+  event.preventDefault()
+  changeLimit(false)
+}
+$('reset-limit').onclick = () => changeLimit(true)
 
 function render({active, accounts}) {
   const list = $('accounts')
@@ -66,14 +97,14 @@ function render({active, accounts}) {
       row.append(node('span', '使用中', 'active'))
     } else {
       const use = node('button', '切换')
-      use.onclick = () => run(async () => render(await api(`/${id || 'cli'}/activate`, 'POST')))
+      use.onclick = () => run(async () => render(await api(`/accounts/${id || 'cli'}/activate`, 'POST')))
       row.append(use)
     }
     if (id) {
       const remove = node('button', '删除', 'remove')
       remove.onclick = () => {
         if (confirm(`删除「${label}」的本地凭据？删除后需要重新导入。`)) {
-          run(async () => render(await api('/' + id, 'DELETE')))
+          run(async () => render(await api('/accounts/' + id, 'DELETE')))
         }
       }
       row.append(remove)
@@ -153,7 +184,9 @@ $('login').querySelector('form').onsubmit = event => {
   key = $('key').value.trim()
   $('key').value = ''
   run(async () => {
-    render(await api())
+    const [accounts, settings] = await Promise.all([api(), api('/concurrency')])
+    render(accounts)
+    showLimit(settings)
     $('login').hidden = true
     $('workspace').hidden = $('lock').hidden = false
   })
@@ -183,7 +216,7 @@ $('import').onclick = () => run(async () => {
   results.textContent = '正在验证账号，请勿关闭页面…'
   let rows
   try {
-    rows = (await api('/import', 'POST', body)).results
+    rows = (await api('/accounts/import', 'POST', body)).results
   } finally {
     results.replaceChildren()
   }

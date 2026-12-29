@@ -25,6 +25,39 @@ paths:
                 type: object
                 properties:
                   status: {type: string, enum: [ok]}
+  /admin/concurrency:
+    get:
+      operationId: getConcurrency
+      security: [{adminAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/Concurrency'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: setConcurrency
+      security: [{adminAuth: []}]
+      description: >-
+        Save the shared model and chat request limit for this instance. Applies
+        immediately to new requests without interrupting running requests.
+        Excess requests receive HTTP 429; admin requests use a separate limit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [maxConcurrency]
+              properties:
+                maxConcurrency: {type: integer, minimum: 1, maximum: 128, example: 10}
+      responses:
+        '200': {$ref: '#/components/responses/Concurrency'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: resetConcurrency
+      security: [{adminAuth: []}]
+      description: Remove the saved override and apply MAX_CONCURRENCY (default 4).
+      responses:
+        '200': {$ref: '#/components/responses/Concurrency'}
+        default: {$ref: '#/components/responses/Error'}
   /admin/accounts/import:
     post:
       operationId: importAccounts
@@ -324,6 +357,18 @@ components:
     bearerAuth: {type: http, scheme: bearer}
     adminAuth: {type: http, scheme: bearer, description: Separate ADMIN_API_KEY}
   responses:
+    Concurrency:
+      description: Effective request limit, environment fallback and supported override range.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [maxConcurrency, defaultConcurrency, overridden, maximum]
+            properties:
+              maxConcurrency: {type: integer, minimum: 1}
+              defaultConcurrency: {type: integer, minimum: 1}
+              overridden: {type: boolean}
+              maximum: {type: integer, example: 128}
     Accounts:
       description: Saved account summaries. Empty active ID means CLI login.
       content:

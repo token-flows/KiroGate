@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"kiroacp/internal/acp"
@@ -25,16 +26,44 @@ type Backend interface {
 	Chat(ctx context.Context, req acp.Request, emit func(string) error) (acp.Result, error)
 }
 
-type server struct {
+type Server struct {
+	*http.ServeMux
 	backend Backend
 	key     string
 	timeout time.Duration
-	slots   chan struct{}
+
+	mu       sync.Mutex
+	limit    int
+	inFlight int
 }
 
-func New(backend Backend, key string, timeout time.Duration, concurrency int) *http.ServeMux {
-	s := &server{backend: backend, key: key, timeout: timeout, slots: make(chan struct{}, concurrency)}
+// Count running requests instead of replacing a semaphore when the limit
+// changes. Existing requests keep their slots until their handlers return.
+func (s *Server) acquire() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inFlight >= s.limit {
+		return false
+	}
+	s.inFlight++
+	return true
+}
+
+func (s *Server) release() {
+	s.mu.Lock()
+	s.inFlight--
+	s.mu.Unlock()
+}
+
+func (s *Server) MaxConcurrency() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.limit
+}
+
+func New(backend Backend, key string, timeout time.Duration, concurrency int) *Server {
 	mux := http.NewServeMux()
+	s := &Server{ServeMux: mux, backend: backend, key: key, timeout: timeout, limit: concurrency}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, object{"status": "ok"})
 	})
@@ -44,10 +73,10 @@ func New(backend Backend, key string, timeout time.Duration, concurrency int) *h
 	})
 	mux.HandleFunc("GET /v1/models", s.protected(s.models))
 	mux.HandleFunc("POST /v1/chat/completions", s.protected(s.chat))
-	return mux
+	return s
 }
 
-func (s *server) protected(next http.HandlerFunc) http.HandlerFunc {
+func (s *Server) protected(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 		if !ok || !strings.EqualFold(scheme, "Bearer") || s.key == "" || subtle.ConstantTimeCompare([]byte(token), []byte(s.key)) != 1 {
@@ -55,14 +84,12 @@ func (s *server) protected(next http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, 401, apiError("authentication_error", "invalid_api_key", "Missing or invalid proxy API key."))
 			return
 		}
-		select {
-		case s.slots <- struct{}{}:
-			defer func() { <-s.slots }()
-		default:
+		if !s.acquire() {
 			w.Header().Set("Retry-After", "1")
 			writeJSON(w, 429, apiError("rate_limit_error", "server_busy", "Too many concurrent Kiro requests."))
 			return
 		}
+		defer s.release()
 		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 		defer cancel()
 		deadline, _ := ctx.Deadline()
@@ -71,7 +98,7 @@ func (s *server) protected(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *server) models(w http.ResponseWriter, r *http.Request) {
+func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	ids, err := s.backend.Models(r.Context())
 	if err != nil {
 		backendError(r.Context(), w, nil, err)
@@ -84,7 +111,7 @@ func (s *server) models(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, object{"object": "list", "data": models})
 }
 
-func (s *server) chat(w http.ResponseWriter, r *http.Request) {
+func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	var body []byte
 	var err error
 	if r.ContentLength <= maxRequestBytes {

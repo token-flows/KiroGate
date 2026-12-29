@@ -60,19 +60,23 @@ func main() {
 	}
 
 	client := acp.Client{Binary: binary}
+	var stateDir string
 	if adminKey != "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			log.Fatal(err)
 		}
-		client.Accounts, err = accounts.Open(filepath.Join(home, ".kiroacp", "accounts.json"))
+		stateDir = filepath.Join(home, ".kiroacp")
+		client.Accounts, err = accounts.Open(filepath.Join(stateDir, "accounts.json"))
 		if err != nil {
 			log.Fatal(err)
 		}
 	}
 	mux := api.New(client, key, timeout, limit)
 	if client.Accounts != nil {
-		api.RegisterAdmin(mux, adminKey, client.Accounts)
+		if err := api.RegisterAdmin(mux, adminKey, client.Accounts, filepath.Join(stateDir, "concurrency.json")); err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -96,7 +100,7 @@ func main() {
 		}
 		close(done)
 	}()
-	log.Printf("Kiro ACP proxy listening on %s (limit=%d, timeout=%s)", srv.Addr, limit, timeout)
+	log.Printf("Kiro ACP proxy listening on %s (limit=%d, timeout=%s)", srv.Addr, mux.MaxConcurrency(), timeout)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}

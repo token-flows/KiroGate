@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>账号导入 · KiroACP</title>
+<title>代理管理 · KiroACP</title>
 <style>
 :root { --ink:#202144; --muted:#62667e; --accent:#5543c7; --line:#d9dce8; --ok:#087464; --error:#a33838; font:15px/1.6 system-ui,"PingFang SC",sans-serif; color:var(--ink); background:#f4f5fa }
 * { box-sizing:border-box }
@@ -31,6 +31,13 @@ input { flex-basis:200px }
 label { display:block; margin-bottom:8px; font-weight:600 }
 code,textarea,.small { font:14px/1.6 ui-monospace,monospace }
 .small,small { color:var(--muted) }
+#limit { flex:1 1 90px; font:600 18px/1.35 ui-monospace,monospace }
+#effective { color:var(--accent); font-weight:600 }
+#limit-result:not(:empty) { margin-top:12px }
+@media (max-width:560px) {
+  #limit { flex-basis:100% }
+  #limit-form button { flex:auto; padding-inline:10px }
+}
 #drop { margin:16px 0; padding:20px; text-align:center; background:#f7f7ff; border:1.5px dashed #a8a2de; border-radius:10px }
 #drop.over { border-color:var(--accent); background:#eeebff }
 #filename { display:block; overflow-wrap:anywhere; margin-top:8px }
@@ -53,8 +60,8 @@ textarea { width:100%; display:block; resize:vertical; margin-bottom:16px }
   <div class="brand"><svg viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M13 4Q7 4 7 10V15Q7 20 2 20Q7 20 7 25V30Q7 36 13 36M27 4Q33 4 33 10V15Q33 20 38 20Q33 20 33 25V30Q33 36 27 36" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M18 21a5 5 0 1 1 4 0l1 7h-6z" fill="currentColor"/></svg>KiroACP</div>
   <button id="lock" hidden>退出管理</button>
 </header>
-<h1>账号导入</h1>
-<p>从 Kiro Account Manager 或凭据 JSON 导入账号，为新的 ACP 会话选择身份。</p>
+<h1>代理管理</h1>
+<p>调整并发上限，导入或切换 ACP 会话使用的账号。</p>
 <section id="login">
   <form autocomplete="off">
     <label for="key">管理密钥 <code>ADMIN_API_KEY</code></label>
@@ -63,6 +70,19 @@ textarea { width:100%; display:block; resize:vertical; margin-bottom:16px }
 </section>
 <div id="notice" role="alert" class="error"></div>
 <div id="workspace" hidden>
+  <section aria-labelledby="limit-title">
+    <div class="actions"><h2 id="limit-title">请求并发上限</h2><span id="effective" class="small"></span></div>
+    <p id="limit-help">对话和模型列表共用此上限。超出的请求返回 429，不会排队。调低上限不会中断正在处理的请求。</p>
+    <form id="limit-form" autocomplete="off">
+      <label for="limit">最大并发请求数 <small id="range"></small></label>
+      <div class="actions">
+        <input id="limit" type="number" min="1" step="1" inputmode="numeric" aria-describedby="limit-help" required>
+        <button type="button" id="reset-limit">恢复默认</button>
+        <button class="primary" type="submit">保存上限</button>
+      </div>
+      <div id="limit-result" class="active" role="status"></div>
+    </form>
+  </section>
   <section>
     <div class="actions"><h2>导入 JSON</h2><span class="small">1–100 个账号 · 2 MiB</span></div>
     <div id="drop">

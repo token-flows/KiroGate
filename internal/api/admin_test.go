@@ -26,7 +26,9 @@ func TestAdminRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	RegisterAdmin(mux, "secret", store)
+	if err := RegisterAdmin(mux, "secret", store, filepath.Join(t.TempDir(), "concurrency.json")); err != nil {
+		t.Fatal(err)
+	}
 	for _, route := range []string{"/admin", "/admin.js"} {
 		w := request(mux, "GET", route, "")
 		if w.Code != 200 || w.Header().Get("Content-Security-Policy") == "" || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "one@example.org") {
@@ -35,6 +37,7 @@ func TestAdminRoutes(t *testing.T) {
 	}
 	for _, route := range []struct{ method, path string }{
 		{"GET", "/admin/accounts"}, {"POST", "/admin/accounts/import"}, {"POST", "/admin/accounts/cli/activate"}, {"DELETE", "/admin/accounts/one"},
+		{"GET", "/admin/concurrency"}, {"PUT", "/admin/concurrency"}, {"DELETE", "/admin/concurrency"},
 	} {
 		r := httptest.NewRequest(route.method, route.path, nil)
 		r.Header.Set("Authorization", "Bearer proxy")

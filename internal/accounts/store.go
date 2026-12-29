@@ -8,11 +8,12 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"kiroacp/internal/localstate"
 )
 
 // Token is the entire _kiro/auth/getAccessToken result. Long-lived credentials
@@ -86,20 +87,7 @@ func Open(path string) (*Store, error) {
 
 // Caller holds mu. Replace the entire file atomically in its own directory.
 func (s *Store) save(next state) error {
-	dir := filepath.Dir(s.path)
-	if os.MkdirAll(dir, 0700) != nil {
-		return ErrSave
-	}
-	f, err := os.CreateTemp(dir, ".accounts-*") // 0600, including during writes
-	if err != nil {
-		return ErrSave
-	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(next)
-	if err == nil {
-		err = f.Sync()
-	}
-	if f.Close() != nil || err != nil || os.Rename(f.Name(), s.path) != nil {
+	if err := localstate.SaveJSON(s.path, next); err != nil {
 		return ErrSave
 	}
 	s.data = next
