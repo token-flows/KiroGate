@@ -25,6 +25,68 @@ paths:
                 type: object
                 properties:
                   status: {type: string, enum: [ok]}
+  /admin/accounts/import:
+    post:
+      operationId: importAccounts
+      security: [{adminAuth: []}]
+      description: >-
+        Enabled only with a separate ADMIN_API_KEY. Accepts a single object,
+        an array or a KAM accounts wrapper (1–100 entries, 2 MiB). Each row
+        requires a refreshToken, directly or under credentials. IdC also needs
+        clientId and clientSecret. Only successfully refreshed accounts are saved.
+        The first account becomes active if the store was empty.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {type: object}
+                - type: array
+                  items: {type: object}
+            example: {authMethod: social, provider: Google, refreshToken: '<refresh token>'}
+      responses:
+        '200':
+          description: Per-row results in input order, including partial failures.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        index: {type: integer, minimum: 1}
+                        status: {type: string, enum: [imported, duplicate, failed]}
+                        message: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /admin/accounts:
+    get:
+      operationId: listAccounts
+      security: [{adminAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/Accounts'}
+        default: {$ref: '#/components/responses/Error'}
+  /admin/accounts/{id}/activate:
+    post:
+      operationId: activateAccount
+      security: [{adminAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}, description: 'Account ID or cli to restore the default login.'}
+      responses:
+        '200': {$ref: '#/components/responses/Accounts'}
+        default: {$ref: '#/components/responses/Error'}
+  /admin/accounts/{id}:
+    delete:
+      operationId: deleteAccount
+      security: [{adminAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Accounts'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/models:
     get:
       operationId: listModels
@@ -260,7 +322,24 @@ components:
         function: {$ref: '#/components/schemas/FunctionCall'}
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer}
+    adminAuth: {type: http, scheme: bearer, description: Separate ADMIN_API_KEY}
   responses:
+    Accounts:
+      description: Saved account summaries. Empty active ID means CLI login.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              active: {type: string}
+              accounts:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: {type: string}
+                    name: {type: string}
+                    provider: {type: string}
     Error:
       description: >-
         400 invalid input, 401 invalid proxy key, 404 unknown model, 413 input too large,

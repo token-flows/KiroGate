@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+
+	"kiroacp/internal/accounts"
 )
 
 var (
@@ -38,6 +40,7 @@ type rpc struct {
 	promptPending bool
 	turn          *Result
 	bridge        *bridge
+	accessToken   func() (accounts.Token, error)
 }
 
 func (r *rpc) call(method string, params object, result any, emit func(string) error) error {
@@ -87,9 +90,18 @@ func (r *rpc) call(method string, params object, result any, emit func(string) e
 func (r *rpc) handle(p packet, emit func(string) error) error {
 	if len(p.ID) != 0 {
 		reply := object{"jsonrpc": "2.0", "id": p.ID}
-		if p.Method == "session/request_permission" {
+		switch {
+		case p.Method == "_kiro/auth/getAccessToken" && r.accessToken != nil:
+			token, err := r.accessToken()
+			if err != nil {
+				reply["error"] = object{"code": -32000, "message": "Authentication required"}
+				_ = r.in.Encode(reply)
+				return ErrAuth
+			}
+			reply["result"] = token
+		case p.Method == "session/request_permission":
 			reply["result"] = object{"outcome": object{"outcome": "cancelled"}}
-		} else {
+		default:
 			reply["error"] = object{"code": -32601, "message": "Method not found"}
 		}
 		if err := r.in.Encode(reply); err != nil {

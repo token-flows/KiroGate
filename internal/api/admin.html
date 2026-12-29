@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>账号导入 · KiroACP</title>
+<style>
+:root { --ink:#202144; --muted:#62667e; --accent:#5543c7; --line:#d9dce8; --ok:#087464; --error:#a33838; font:15px/1.6 system-ui,"PingFang SC",sans-serif; color:var(--ink); background:#f4f5fa }
+* { box-sizing:border-box }
+body { margin:0 }
+main { width:min(720px,92%); margin:auto; padding:32px 0 80px }
+header,.row,.actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+header,.actions { justify-content:space-between }
+header { margin-bottom:36px }
+.brand { font:700 21px ui-monospace,monospace; letter-spacing:-1px; display:flex; align-items:center; gap:10px }
+.brand svg { width:38px; color:var(--accent) }
+h1,h2 { margin:0; line-height:1.3; font-weight:650 }
+h1 { font-size:30px; letter-spacing:-1px }
+h2 { font-size:19px }
+p { margin:6px 0 18px; color:var(--muted) }
+section { background:white; border:1px solid var(--line); border-radius:16px; padding:clamp(16px,4vw,28px); margin-top:20px }
+button,input,textarea { font:inherit; border:1px solid var(--line); border-radius:8px; background:white; color:var(--ink); padding:9px 14px; min-width:0 }
+button { cursor:pointer; font-weight:550 }
+button:hover { border-color:var(--accent); color:var(--accent) }
+button.primary { border-color:var(--accent); background:var(--accent); color:white; padding-inline:22px }
+button.primary:hover { background:#403296 }
+button:disabled { opacity:.55; cursor:wait }
+:focus-visible { outline:3px solid #aea5f3; outline-offset:3px }
+input,.fill { flex:1; overflow-wrap:anywhere }
+input { flex-basis:200px }
+label { display:block; margin-bottom:8px; font-weight:600 }
+code,textarea,.small { font:14px/1.6 ui-monospace,monospace }
+.small,small { color:var(--muted) }
+#drop { margin:16px 0; padding:20px; text-align:center; background:#f7f7ff; border:1.5px dashed #a8a2de; border-radius:10px }
+#drop.over { border-color:var(--accent); background:#eeebff }
+#filename { display:block; overflow-wrap:anywhere; margin-top:8px }
+textarea { width:100%; display:block; resize:vertical; margin-bottom:16px }
+.row { border-top:1px solid var(--line); padding:14px 0 }
+.row:last-child { padding-bottom:0 }
+.row button { padding:5px 10px; font-size:14px }
+.active { color:var(--ok); font-weight:600 }
+.error,.remove { color:var(--error) }
+#results:not(:empty) { margin-top:18px; border-top:1px solid var(--line); padding-top:12px; max-height:240px; overflow:auto }
+#notice:empty { margin:0 }
+#notice { margin-top:16px }
+[hidden] { display:none }
+</style>
+<script src="/admin.js" defer></script>
+</head>
+<body>
+<main>
+<header>
+  <div class="brand"><svg viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M13 4Q7 4 7 10V15Q7 20 2 20Q7 20 7 25V30Q7 36 13 36M27 4Q33 4 33 10V15Q33 20 38 20Q33 20 33 25V30Q33 36 27 36" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M18 21a5 5 0 1 1 4 0l1 7h-6z" fill="currentColor"/></svg>KiroACP</div>
+  <button id="lock" hidden>退出管理</button>
+</header>
+<h1>账号导入</h1>
+<p>从 Kiro Account Manager 或凭据 JSON 导入账号，为新的 ACP 会话选择身份。</p>
+<section id="login">
+  <form autocomplete="off">
+    <label for="key">管理密钥 <code>ADMIN_API_KEY</code></label>
+    <div class="actions"><input type="password" id="key" autocomplete="off" required placeholder="不同于代理调用密钥"><button class="primary">进入管理</button></div>
+  </form>
+</section>
+<div id="notice" role="alert" class="error"></div>
+<div id="workspace" hidden>
+  <section>
+    <div class="actions"><h2>导入 JSON</h2><span class="small">1–100 个账号 · 2 MiB</span></div>
+    <div id="drop">
+      <input id="file" type="file" accept=".json,application/json" multiple hidden>
+      <button id="pick">选择 JSON 文件</button>
+      <small id="filename">可拖入文件。原生 IdC 凭据请同时选择登录文件和匹配的客户端文件。</small>
+    </div>
+    <label for="json">或粘贴 JSON</label>
+    <textarea id="json" rows="4" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder='{"authMethod":"social","refreshToken":"…"}'></textarea>
+    <p>导入时会刷新令牌并跳过重复账号。列表为空时，首个成功导入的账号会自动启用。</p>
+    <div class="actions"><button id="clear">清空输入</button><button id="import" class="primary">验证并导入</button></div>
+    <div id="results" role="status"></div>
+  </section>
+  <section>
+    <div class="actions"><h2>会话账号</h2><button id="reload">刷新列表</button></div>
+    <p>切换只影响新请求。删除当前账号后，将恢复 CLI 默认登录。</p>
+    <div id="accounts"></div>
+  </section>
+</div>
+</main>
+</body>
+</html>

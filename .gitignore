@@ -3,4 +3,8 @@
 !.env.example
 /kiroacp
 /bin/
+/credentials.json
+/accounts.json
+/kiro-auth-token.json
+/.kiroacp/
 .DS_Store

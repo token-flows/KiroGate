@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"kiroacp/internal/accounts"
 	"kiroacp/internal/acp"
 	"kiroacp/internal/api"
 )
@@ -31,9 +32,15 @@ func main() {
 	if key == "" || strings.ContainsAny(key, " \t\n\r") {
 		log.Fatal("set PROXY_API_KEY to a non-empty bearer token without whitespace")
 	}
-	// Do not pass the HTTP bearer key to the CLI or its children.
-	if err := os.Unsetenv("PROXY_API_KEY"); err != nil {
-		log.Fatal(err)
+	adminKey := strings.TrimSpace(os.Getenv("ADMIN_API_KEY"))
+	if adminKey == key || strings.ContainsAny(adminKey, " \t\n\r") {
+		log.Fatal("ADMIN_API_KEY must be separate from PROXY_API_KEY and contain no whitespace")
+	}
+	// Do not pass HTTP bearer keys to the CLI or its children.
+	for _, name := range []string{"PROXY_API_KEY", "ADMIN_API_KEY"} {
+		if err := os.Unsetenv(name); err != nil {
+			log.Fatal(err)
+		}
 	}
 	binary, err := exec.LookPath(env("KIRO_CLI_PATH", "kiro-cli"))
 	if err != nil {
@@ -52,11 +59,27 @@ func main() {
 		log.Fatal("MAX_CONCURRENCY must be a positive integer")
 	}
 
+	client := acp.Client{Binary: binary}
+	if adminKey != "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			log.Fatal(err)
+		}
+		client.Accounts, err = accounts.Open(filepath.Join(home, ".kiroacp", "accounts.json"))
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
+	mux := api.New(client, key, timeout, limit)
+	if client.Accounts != nil {
+		api.RegisterAdmin(mux, adminKey, client.Accounts)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	srv := &http.Server{
 		Addr:              env("LISTEN_ADDR", "127.0.0.1:8080"),
-		Handler:           api.New(acp.Client{Binary: binary}, key, timeout, limit),
+		Handler:           mux,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"kiroacp/internal/accounts"
 )
 
 // Re-exec the test binary as a real stdio peer. No installed CLI or login needed.
@@ -24,7 +26,14 @@ func TestMain(m *testing.M) {
 }
 
 func fakeCLI() {
-	if !slices.Equal(os.Args[1:], []string{"acp", "--agent-engine=v3", "--workspace-trust=untrusted"}) {
+	args := []string{"acp", "--agent-engine=v3", "--workspace-trust=untrusted"}
+	if os.Getenv("KIRO_TEST_AUTH") == "client" {
+		args = append(args, "--auth-method=client")
+		if os.Getenv("KIRO_API_KEY") != "" {
+			os.Exit(16)
+		}
+	}
+	if !slices.Equal(os.Args[1:], args) {
 		os.Exit(2)
 	}
 	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
@@ -58,6 +67,14 @@ func fakeCLI() {
 		resp := object{"jsonrpc": "2.0", "id": req["id"]}
 		switch req["method"] {
 		case "initialize":
+			if os.Getenv("KIRO_TEST_AUTH") == "client" {
+				out.Encode(object{"jsonrpc": "2.0", "method": "_kiro/auth/getAccessToken", "id": 0, "params": object{}})
+				answer := read()
+				token, _ := answer["result"].(object)
+				if answer["id"] != float64(0) || len(token) != 4 || token["provider"] != "Google" || token["accessToken"] != "short-lived" || token["profileArn"] == "" || token["expiresAt"] == nil {
+					os.Exit(17)
+				}
+			}
 			if params["protocolVersion"] != float64(1) || len(params["clientCapabilities"].(object)) != 0 {
 				os.Exit(4)
 			}
@@ -244,6 +261,35 @@ func TestSession(t *testing.T) {
 	_, err = client.Models(ctx)
 	if !errors.Is(err, ErrAuth) || strings.Contains(err.Error(), "private info") {
 		t.Fatalf("login error: %v", err)
+	}
+}
+
+func TestClientOwnedAuth(t *testing.T) {
+	client, ctx := testClient(t)
+	path := filepath.Join(t.TempDir(), "accounts.json")
+	data := `{"active":"one","accounts":[{"ID":"one","provider":"Google","profileArn":"arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK","accessToken":"short-lived","expiresAt":"2099-01-01T00:00:00Z","RefreshToken":"never-send","ClientSecret":"private"}]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := accounts.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Accounts = store
+	t.Setenv("KIRO_API_KEY", "must-not-leak")
+	t.Setenv("KIRO_TEST_AUTH", "client")
+	if _, err := client.Models(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Chat(ctx, textRequest(DefaultModel, "hello"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Activate(""); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KIRO_TEST_AUTH", "")
+	if _, err := client.Models(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -10,13 +10,19 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"time"
+
+	"kiroacp/internal/accounts"
 )
 
 // DefaultModel keeps the model that Kiro selected for this account.
 const DefaultModel = "kiro-default"
 
-type Client struct{ Binary string }
+type Client struct {
+	Binary   string
+	Accounts *accounts.Store
+}
 
 func (c Client) Models(ctx context.Context) ([]string, error) {
 	var models []string
@@ -91,6 +97,11 @@ func (c Client) withSession(ctx context.Context, req Request, fn func(*rpc, sess
 	defer os.RemoveAll(dir)
 	cmd := exec.CommandContext(ctx, c.Binary, "acp", "--agent-engine=v3", "--workspace-trust=untrusted")
 	cmd.Dir = dir
+	accessToken := c.Accounts.Session(ctx)
+	if accessToken != nil {
+		cmd.Args = append(cmd.Args, "--auth-method=client")
+		cmd.Env = slices.DeleteFunc(cmd.Environ(), func(v string) bool { return strings.HasPrefix(v, "KIRO_API_KEY=") })
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -108,7 +119,7 @@ func (c Client) withSession(ctx context.Context, req Request, fn func(*rpc, sess
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start Kiro CLI: %w", err)
 	}
-	r := &rpc{in: json.NewEncoder(stdin), out: bufio.NewScanner(stdout)}
+	r := &rpc{in: json.NewEncoder(stdin), out: bufio.NewScanner(stdout), accessToken: accessToken}
 	// A user_message_chunk may echo a Base64 image supplied with the prompt.
 	r.out.Buffer(make([]byte, 64<<10), 32<<20)
 	defer func() {

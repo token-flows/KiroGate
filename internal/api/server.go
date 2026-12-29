@@ -32,7 +32,7 @@ type server struct {
 	slots   chan struct{}
 }
 
-func New(backend Backend, key string, timeout time.Duration, concurrency int) http.Handler {
+func New(backend Backend, key string, timeout time.Duration, concurrency int) *http.ServeMux {
 	s := &server{backend: backend, key: key, timeout: timeout, slots: make(chan struct{}, concurrency)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -155,7 +155,7 @@ func backendError(ctx context.Context, w http.ResponseWriter, c *completion, err
 	case errors.Is(err, acp.ErrModel):
 		status, body = 404, apiError("invalid_request_error", "model_not_found", "Model unavailable. See GET /v1/models.")
 	case errors.Is(err, acp.ErrAuth):
-		status, body = 503, apiError("server_error", "kiro_auth_required", "Run kiro-cli login for the proxy service account.")
+		status, body = 503, apiError("server_error", "kiro_auth_required", "Check the active imported account or run kiro-cli login for the proxy service account.")
 	case errors.Is(err, acp.ErrRateLimit):
 		status, body = 429, apiError("rate_limit_error", "kiro_rate_limit", "Kiro rate limit reached.")
 	default:

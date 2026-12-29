@@ -11,6 +11,7 @@ services:
       MAX_CONCURRENCY: ${MAX_CONCURRENCY:-4}
       REQUEST_TIMEOUT: ${REQUEST_TIMEOUT:-5m}
       KIRO_API_KEY:
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
     volumes:
       - kiro-home:/home/kiro
       - ./deploy/permissions.yaml:/home/kiro/.kiro/settings/permissions.yaml:ro
