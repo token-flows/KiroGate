@@ -1,0 +1,6 @@
+.env
+.env.*
+!.env.example
+/kiroacp
+/bin/
+.DS_Store

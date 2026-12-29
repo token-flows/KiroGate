@@ -1,0 +1,24 @@
+services:
+  proxy:
+    build: .
+    image: kiroacp:local
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    environment:
+      PROXY_API_KEY: ${PROXY_API_KEY:?Set PROXY_API_KEY before starting the proxy}
+      MAX_CONCURRENCY: ${MAX_CONCURRENCY:-4}
+      REQUEST_TIMEOUT: ${REQUEST_TIMEOUT:-5m}
+      KIRO_API_KEY:
+    volumes:
+      - kiro-home:/home/kiro
+      - ./deploy/permissions.yaml:/home/kiro/.kiro/settings/permissions.yaml:ro
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    stop_grace_period: 10s
+
+volumes:
+  kiro-home:

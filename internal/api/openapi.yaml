@@ -1,0 +1,282 @@
+openapi: 3.0.3
+info:
+  title: Kiro ACP Chat Completions
+  version: 1.1.0
+  description: >-
+    Chat Completions via Kiro CLI V3. Each request opens a new ACP session.
+    Send all history, including assistant tool_calls and tool results, on every request.
+    History is provided as a transcript with images attached separately.
+    Kiro credits are not tokens. Token counts are returned only when explicitly reported.
+    Sampling and output limits are sent only for exact options advertised by ACP.
+    Check X-Kiro-Ignored-Parameters before relying on a limit.
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      operationId: health
+      security: []
+      responses:
+        '200':
+          description: HTTP process is alive. Does not exercise the CLI or check login.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, enum: [ok]}
+  /v1/models:
+    get:
+      operationId: listModels
+      responses:
+        '200':
+          description: Models discovered in a new Kiro session, plus kiro-default.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: {type: string, enum: [list]}
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, object, created, owned_by]
+                      properties:
+                        id: {type: string}
+                        object: {type: string, enum: [model]}
+                        created: {type: integer, format: int64}
+                        owned_by: {type: string, enum: [kiro]}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/chat/completions:
+    post:
+      operationId: createChatCompletion
+      description: >-
+        One choice; at least one user message. Maximum JSON body 24 MiB.
+        User images: PNG, JPEG, GIF or WebP; up to 10, each under 10 MB, combined 16 MiB.
+        Use a vision-capable model. Text-only models may replace images with placeholders.
+        Function tools require Kiro HTTP MCP support and identifiable permission requests.
+        The first matching call is returned for the client to validate and execute; no parallel calls or strict schemas.
+        The proxy does not execute functions. Send the assistant call followed by the matching tool result to continue.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [messages]
+              properties:
+                model: {type: string, default: kiro-default}
+                messages:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [role]
+                    properties:
+                      role: {type: string, enum: [system, developer, user, assistant, tool, function]}
+                      name: {type: string, description: Function name for legacy results.}
+                      function_call: {$ref: '#/components/schemas/FunctionCall'}
+                      tool_call_id: {type: string, description: Required for tool results.}
+                      tool_calls:
+                        type: array
+                        items: {$ref: '#/components/schemas/ToolCall'}
+                      content:
+                        description: Required unless the assistant requested a function.
+                        oneOf:
+                          - {type: string, nullable: true}
+                          - type: array
+                            minItems: 1
+                            items:
+                              oneOf:
+                                - type: object
+                                  required: [type, text]
+                                  properties:
+                                    type: {type: string, enum: [text]}
+                                    text: {type: string}
+                                - type: object
+                                  required: [type, image_url]
+                                  properties:
+                                    type: {type: string, enum: [image_url]}
+                                    image_url:
+                                      type: object
+                                      required: [url]
+                                      properties:
+                                        url:
+                                          type: string
+                                          description: Public HTTPS URL on port 443 or data:image/png;base64,...
+                                        detail:
+                                          type: string
+                                          description: Accepted for compatibility. Kiro controls image resizing.
+                                          enum: [auto, low, high]
+                functions:
+                  type: array
+                  deprecated: true
+                  description: Legacy function definitions; cannot be combined with tools.
+                  items: {$ref: '#/components/schemas/Function'}
+                function_call:
+                  deprecated: true
+                  oneOf:
+                    - {type: string, enum: [auto, none]}
+                    - type: object
+                      required: [name]
+                      properties:
+                        name: {type: string}
+                tools:
+                  type: array
+                  maxItems: 128
+                  items:
+                    type: object
+                    required: [type, function]
+                    properties:
+                      type: {type: string, enum: [function]}
+                      function: {$ref: '#/components/schemas/Function'}
+                tool_choice:
+                  description: Required or named choices return an error if Kiro answers instead of calling a tool.
+                  oneOf:
+                    - {type: string, enum: [auto, none, required]}
+                    - type: object
+                      required: [type, function]
+                      properties:
+                        type: {type: string, enum: [function]}
+                        function:
+                          type: object
+                          required: [name]
+                          properties:
+                            name: {type: string}
+                reasoning_effort:
+                  type: string
+                  description: Must be advertised by the selected model as an effortLevel option.
+                  example: high
+                temperature: {type: number, minimum: 0, maximum: 2}
+                top_p: {type: number, minimum: 0, maximum: 1}
+                max_tokens: {type: integer, minimum: 1}
+                max_completion_tokens: {type: integer, minimum: 1}
+                n: {type: integer, enum: [1]}
+                stream: {type: boolean, default: false}
+                stream_options:
+                  type: object
+                  properties:
+                    include_usage:
+                      type: boolean
+                      default: false
+                      description: When metering exists, add a final empty-choices chunk with kiro_credits and/or usage before [DONE].
+                stop:
+                  description: One to four stop sequences, max 256 bytes per sequence.
+                  oneOf:
+                    - {type: string, minLength: 1}
+                    - type: array
+                      maxItems: 4
+                      items: {type: string, minLength: 1}
+                response_format:
+                  type: object
+                  properties:
+                    type: {type: string, enum: [text]}
+            example:
+              model: kiro-default
+              messages:
+                - role: user
+                  content: 你好，请用一句话介绍自己。
+              stream: false
+      responses:
+        '200':
+          description: Chat completion or a stream of chat.completion.chunk events.
+          headers:
+            X-Kiro-Ignored-Parameters:
+              description: Comma-separated sampling and token-limit parameters not offered as exact ACP configuration choices.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, object, created, model, choices]
+                properties:
+                  id: {type: string}
+                  object: {type: string, enum: [chat.completion]}
+                  created: {type: integer, format: int64}
+                  model: {type: string}
+                  kiro_credits:
+                    type: number
+                    description: Kiro credits reported for this turn, not token counts.
+                  usage:
+                    type: object
+                    description: Present only when the ACP provider reports per-turn token counts.
+                    properties:
+                      prompt_tokens: {type: integer, format: int64}
+                      completion_tokens: {type: integer, format: int64}
+                      total_tokens: {type: integer, format: int64}
+                  choices:
+                    type: array
+                    items:
+                      type: object
+                      required: [index, message, finish_reason]
+                      properties:
+                        index: {type: integer, enum: [0]}
+                        message:
+                          type: object
+                          properties:
+                            role: {type: string, enum: [assistant]}
+                            content: {type: string, nullable: true}
+                            function_call: {$ref: '#/components/schemas/FunctionCall'}
+                            tool_calls:
+                              type: array
+                              items: {$ref: '#/components/schemas/ToolCall'}
+                        finish_reason: {type: string, enum: [stop, length, content_filter, tool_calls, function_call]}
+            text/event-stream:
+              schema: {type: string}
+              example: |+
+                data: {"id":"chatcmpl-example","object":"chat.completion.chunk","created":1700000000,"model":"kiro-default","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+
+                data: {"id":"chatcmpl-example","object":"chat.completion.chunk","created":1700000000,"model":"kiro-default","choices":[{"index":0,"delta":{"content":"你好"},"finish_reason":null}]}
+
+                data: {"id":"chatcmpl-example","object":"chat.completion.chunk","created":1700000000,"model":"kiro-default","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+                data: [DONE]
+
+        default: {$ref: '#/components/responses/Error'}
+components:
+  schemas:
+    Function:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string, pattern: '^[A-Za-z0-9_-]{1,64}$'}
+        description: {type: string}
+        parameters: {type: object, description: JSON Schema of type object.}
+        strict: {type: boolean, enum: [false]}
+    FunctionCall:
+      type: object
+      required: [name, arguments]
+      properties:
+        name: {type: string}
+        arguments: {type: string, description: JSON object encoded as a string. Validate before executing.}
+    ToolCall:
+      type: object
+      required: [id, type, function]
+      properties:
+        id: {type: string}
+        type: {type: string, enum: [function]}
+        function: {$ref: '#/components/schemas/FunctionCall'}
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer}
+  responses:
+    Error:
+      description: >-
+        400 invalid input, 401 invalid proxy key, 404 unknown model, 413 input too large,
+        429 busy or rate-limited, 502 CLI failure, 503 Kiro login required, 504 timeout.
+        After an SSE stream starts, errors are sent as a data event before [DONE].
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: object
+                required: [message, type, code]
+                properties:
+                  message: {type: string}
+                  type: {type: string}
+                  code: {type: string}
+                  param: {type: string, nullable: true}

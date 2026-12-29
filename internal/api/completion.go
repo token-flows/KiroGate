@@ -1,0 +1,178 @@
+package api
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"kiroacp/internal/acp"
+)
+
+var errStop = errors.New("client stop sequence matched")
+
+type completion struct {
+	writer          http.ResponseWriter
+	id              string
+	created         int64
+	model           string
+	stream          bool
+	includeUsage    bool
+	legacyFunctions bool
+	started         bool
+	text            strings.Builder
+	stops           []string
+	pending         string
+}
+
+func newCompletion(w http.ResponseWriter, req chatRequest, stops []string) *completion {
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	return &completion{writer: w, id: fmt.Sprintf("chatcmpl-%x", id), created: time.Now().Unix(),
+		model: req.Model, stream: req.Stream, stops: stops, includeUsage: req.StreamOptions.IncludeUsage,
+		legacyFunctions: len(req.Functions) > 0}
+}
+
+func (c *completion) response(kind string, choice object) object {
+	choice["index"] = 0
+	return object{"id": c.id, "object": kind, "created": c.created, "model": c.model, "choices": []object{choice}}
+}
+
+func (c *completion) event(data any) error {
+	b, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(c.writer, "data: %s\n\n", b); err != nil {
+		return err
+	}
+	return http.NewResponseController(c.writer).Flush()
+}
+
+func (c *completion) chunk(delta object, reason any) error {
+	data := c.response("chat.completion.chunk", object{"delta": delta, "finish_reason": reason})
+	if c.includeUsage {
+		data["usage"] = nil
+	}
+	return c.event(data)
+}
+
+func (c *completion) start() error {
+	if c.started {
+		return nil
+	}
+	c.started = true
+	c.writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	c.writer.Header().Set("Cache-Control", "no-cache, no-transform")
+	c.writer.Header().Set("X-Accel-Buffering", "no")
+	return c.chunk(object{"role": "assistant", "content": ""}, nil)
+}
+
+func (c *completion) write(text string) error {
+	if text == "" {
+		return nil
+	}
+	if !c.stream {
+		if c.text.Len()+len(text) > 16<<20 {
+			return errors.New("Kiro response exceeds limit")
+		}
+		c.text.WriteString(text)
+		return nil
+	}
+	if err := c.start(); err != nil {
+		return err
+	}
+	return c.chunk(object{"content": text}, nil)
+}
+
+// Keep only a possible prefix of a stop sequence between ACP chunks, so that a
+// split stop is never exposed to an SSE consumer (including Unicode text).
+func (c *completion) emit(text string) error {
+	if len(c.stops) == 0 {
+		return c.write(text)
+	}
+	text = c.pending + text
+	cut, keep := len(text), 0
+	for _, stop := range c.stops {
+		if i := strings.Index(text, stop); i >= 0 {
+			cut = min(cut, i)
+		}
+		for n := min(len(text), len(stop)-1); n > keep; n-- {
+			if strings.HasSuffix(text, stop[:n]) {
+				keep = n
+				break
+			}
+		}
+	}
+	if cut < len(text) {
+		c.pending = ""
+		if err := c.write(text[:cut]); err != nil {
+			return err
+		}
+		return errStop
+	}
+	c.pending = text[len(text)-keep:]
+	return c.write(text[:len(text)-keep])
+}
+
+func addMetering(data object, result acp.Result) {
+	if result.Tokens != nil {
+		data["usage"] = result.Tokens
+	}
+	if result.Credits != nil {
+		data["kiro_credits"] = *result.Credits
+	}
+}
+
+func (c *completion) finish(reason string, result acp.Result) {
+	if err := c.write(c.pending); err != nil {
+		if !c.started {
+			writeJSON(c.writer, 502, apiError("server_error", "kiro_error", "Kiro response exceeds limit."))
+		}
+		return
+	}
+	msg := object{}
+	if result.Call != nil {
+		if c.legacyFunctions {
+			reason = "function_call"
+			msg["function_call"] = result.Call
+		} else {
+			tool := object{"id": "call_" + strings.TrimPrefix(c.id, "chatcmpl-"), "type": "function", "function": result.Call}
+			if c.stream {
+				tool["index"] = 0
+			}
+			msg["tool_calls"] = []object{tool}
+		}
+	}
+	if !c.stream {
+		msg["role"] = "assistant"
+		msg["content"] = c.text.String()
+		if result.Call != nil && c.text.Len() == 0 {
+			msg["content"] = nil
+		}
+		data := c.response("chat.completion", object{"message": msg, "finish_reason": reason})
+		addMetering(data, result)
+		writeJSON(c.writer, http.StatusOK, data)
+		return
+	}
+	if c.start() != nil {
+		return
+	}
+	if result.Call != nil && c.chunk(msg, nil) != nil {
+		return
+	}
+	if c.chunk(object{}, reason) != nil {
+		return
+	}
+	if c.includeUsage && (result.Tokens != nil || result.Credits != nil) {
+		data := object{"id": c.id, "object": "chat.completion.chunk", "created": c.created, "model": c.model, "choices": []object{}, "usage": nil}
+		addMetering(data, result)
+		if c.event(data) != nil {
+			return
+		}
+	}
+	fmt.Fprint(c.writer, "data: [DONE]\n\n")
+}

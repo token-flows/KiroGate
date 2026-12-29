@@ -1,0 +1,11 @@
+# No built-ins or external servers. The request-scoped, loopback MCP catalog
+# needs a permission prompt so the proxy can return the call, never execute it.
+rules:
+  - capability: builtin
+    effect: deny
+  - capability: mcp
+    exclude: ["kiroacp-*/*"]
+    effect: deny
+  - capability: mcp
+    match: ["kiroacp-*/*"]
+    effect: ask
