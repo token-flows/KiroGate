@@ -32,9 +32,20 @@ type Function struct {
 	Parameters  json.RawMessage `json:"inputSchema"`
 }
 
+// Session is an internal continuation handle, never a client routing hint.
+// Keep the model-facing MCP name stable, not the server, URL or credentials.
+type Session struct {
+	ID         string
+	bridgeName string
+}
+
 type Request struct {
-	Model       string
-	Prompt      []Block
+	Model  string
+	Prompt []Block
+	// Send Delta instead of Prompt only after a successful load.
+	Resume      Session
+	Delta       []Block
+	OnSession   func(reused bool)
 	Effort      string
 	Sampling    map[string]float64
 	OnIgnored   func([]string)
@@ -48,6 +59,8 @@ type Call struct {
 }
 
 type Result struct {
+	Session    Session  `json:"-"` // only when the CLI supports session/load
+	Reused     bool     `json:"-"`
 	Model      string   `json:"-"` // selected model for billing the kiro-default alias
 	StopReason string   `json:"stopReason"`
 	Call       *Call    `json:"-"`
@@ -57,9 +70,29 @@ type Result struct {
 }
 
 type Tokens struct {
-	Prompt     int64 `json:"prompt_tokens"`
-	Completion int64 `json:"completion_tokens"`
-	Total      int64 `json:"total_tokens"`
+	Prompt     int64          `json:"prompt_tokens"`
+	Completion int64          `json:"completion_tokens"`
+	Total      int64          `json:"total_tokens"`
+	Details    *PromptDetails `json:"prompt_tokens_details,omitempty"`
+}
+
+type PromptDetails struct {
+	Cached int64 `json:"cached_tokens"`
+}
+
+// ACP and OpenAI count cache reads within total input. A reported zero is
+// meaningful; missing, malformed or impossible counts are not cache misses.
+func promptDetails(fields map[string]json.RawMessage, input int64) *PromptDetails {
+	var info struct {
+		Cached json.RawMessage `json:"cached_tokens"`
+	}
+	_ = json.Unmarshal(fields["prompt_tokens_details"], &info)
+	for _, raw := range []json.RawMessage{fields["cachedReadTokens"], fields["cacheReadInputTokens"], info.Cached} {
+		if n, err := strconv.ParseInt(string(raw), 10, 64); err == nil && n >= 0 && n <= input {
+			return &PromptDetails{Cached: n}
+		}
+	}
+	return nil
 }
 
 // Credits and context occupancy are not token counts. Only translate an explicit
@@ -73,7 +106,12 @@ func (result *Result) readTokens(data json.RawMessage) {
 		in, errIn := strconv.ParseInt(string(fields[names[0]]), 10, 64)
 		out, errOut := strconv.ParseInt(string(fields[names[1]]), 10, 64)
 		if errIn == nil && errOut == nil && in >= 0 && out >= 0 && in <= math.MaxInt64-out {
-			result.Tokens = &Tokens{Prompt: in, Completion: out, Total: in + out}
+			details := promptDetails(fields, in)
+			if details == nil && result.Tokens != nil && result.Tokens.Prompt == in && result.Tokens.Completion == out {
+				// A final usage snapshot may omit the earlier breakdown.
+				details = result.Tokens.Details
+			}
+			result.Tokens = &Tokens{Prompt: in, Completion: out, Total: in + out, Details: details}
 			return
 		}
 	}

@@ -3,9 +3,9 @@ info:
   title: Kiro ACP Chat Completions
   version: 1.1.0
   description: >-
-    Chat Completions via Kiro CLI V3. Each request opens a new ACP session.
-    Send all history, including assistant tool_calls and tool results, on every request.
-    History is provided as a transcript with images attached separately.
+    Chat Completions via Kiro CLI V3. Send all history, including assistant tool_calls
+    and tool results, on every request. The proxy may restore a prior ACP session for
+    an exact text continuation. New sessions receive the transcript with images attached separately.
     Kiro credits are not tokens. Token counts are returned only when explicitly reported.
     Sampling and output limits are sent only for exact options advertised by ACP.
     Check X-Kiro-Ignored-Parameters before relying on a limit.
@@ -395,7 +395,11 @@ paths:
       description: >-
         Account routing prefers an existing healthy session binding, then applies priority or balanced selection.
         Without session headers the hint is derived from prompt_cache_key, user, or system and first user message plus tool names.
-        This does not store chat history. A failed attempt can switch accounts only within the authorized pool and before output.
+        The proxy keeps an in-memory digest and a CLI-owned session handle for up to 60 minutes.
+        Reuse requires the same key, account, routing hints, model, settings and tool definitions, unchanged
+        history including the exact prior assistant reply, and one new text user message. Images, interrupted
+        turns, edits, concurrent branches or unavailable sessions can require a new session. Keep sending full history.
+        A failed attempt can switch accounts only within the authorized pool and before output.
         One choice; at least one user message. Maximum JSON body 24 MiB.
         User images: PNG, JPEG, GIF or WebP; up to 10, each under 10 MB, combined 16 MiB.
         Use a vision-capable model. Text-only models may replace images with placeholders.
@@ -528,6 +532,9 @@ paths:
         '200':
           description: Chat completion or a stream of chat.completion.chunk events.
           headers:
+            X-Kiro-Session:
+              description: Whether the CLI restored the previous session. This does not measure upstream token cache hits.
+              schema: {type: string, enum: [new, reused]}
             X-Kiro-Ignored-Parameters:
               description: Comma-separated sampling and token-limit parameters not offered as exact ACP configuration choices.
               schema: {type: string}
@@ -551,6 +558,13 @@ paths:
                       prompt_tokens: {type: integer, format: int64}
                       completion_tokens: {type: integer, format: int64}
                       total_tokens: {type: integer, format: int64}
+                      prompt_tokens_details:
+                        type: object
+                        properties:
+                          cached_tokens:
+                            type: integer
+                            format: int64
+                            description: Reported cache reads included in prompt_tokens. Omitted if unknown, even on a restored session.
                   choices:
                     type: array
                     items:
@@ -620,6 +634,9 @@ components:
         requests: {type: integer, format: int64}
         inputTokens: {type: integer, format: int64}
         outputTokens: {type: integer, format: int64}
+        reusedSessions: {type: integer, format: int64, description: Turns served using a restored ACP session.}
+        cachedTokens: {type: integer, format: int64, description: Sum of reported cache reads.}
+        cacheInputTokens: {type: integer, format: int64, description: 'Total input of turns with reported cache reads. Hit rate = cachedTokens / cacheInputTokens; unknown when the denominator is zero.'}
         costNanos: {type: integer, format: int64, description: Estimated USD in billionths.}
         creditsNanos: {type: integer, format: int64, description: Charged credits in billionths.}
         estimatedCredits: {type: integer, description: Number of turns with estimated credits.}

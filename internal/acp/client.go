@@ -1,4 +1,5 @@
-// Package acp bridges one stateless HTTP request to one Kiro CLI V3 session.
+// Package acp runs one Kiro CLI V3 process per request, optionally restoring
+// a prior session through the CLI's own session store.
 package acp
 
 import (
@@ -38,6 +39,13 @@ func (c Client) Chat(ctx context.Context, req Request, emit func(string) error) 
 	var result Result
 	err := c.withSession(ctx, req, func(r *rpc, cfg sessionConfig) error {
 		r.turn = &result
+		if r.canLoad {
+			result.Session.ID = r.sessionID
+			if r.bridge != nil {
+				result.Session.bridgeName = r.bridge.name
+			}
+		}
+		result.Reused = r.loaded
 		result.Model = req.Model
 		if req.Model == DefaultModel {
 			result.Model, _ = cfg.values("model")
@@ -68,7 +76,14 @@ func (c Client) Chat(ctx context.Context, req Request, emit func(string) error) 
 		if req.RequireTool {
 			emit = nil
 		}
-		err := r.call("session/prompt", object{"sessionId": r.sessionID, "prompt": req.Prompt}, &response, emit)
+		prompt := req.Prompt
+		if r.loaded {
+			prompt = req.Delta
+		}
+		if req.OnSession != nil {
+			req.OnSession(r.loaded)
+		}
+		err := r.call("session/prompt", object{"sessionId": r.sessionID, "prompt": prompt}, &response, emit)
 		if errors.Is(err, errFunctionCall) {
 			result.StopReason = "tool_calls"
 			return nil
@@ -140,7 +155,8 @@ func (c Client) withSession(ctx context.Context, req Request, fn func(*rpc, sess
 	var init struct {
 		ProtocolVersion int `json:"protocolVersion"`
 		Agent           struct {
-			Prompt struct {
+			LoadSession bool `json:"loadSession"`
+			Prompt      struct {
 				Image bool `json:"image"`
 			} `json:"promptCapabilities"`
 			MCP struct {
@@ -165,7 +181,7 @@ func (c Client) withSession(ctx context.Context, req Request, fn func(*rpc, sess
 		if !init.Agent.MCP.HTTP {
 			return ErrTools
 		}
-		bridge, err := startBridge(req.Functions)
+		bridge, err := startBridge(req.Functions, req.Resume.bridgeName)
 		if err != nil {
 			return err
 		}
@@ -173,12 +189,10 @@ func (c Client) withSession(ctx context.Context, req Request, fn func(*rpc, sess
 		r.bridge = bridge
 		servers = append(servers, bridge.config)
 	}
-	var cfg sessionConfig
-	if err := r.call("session/new", object{"cwd": dir, "mcpServers": servers}, &cfg, nil); err != nil {
+	r.canLoad = init.Agent.LoadSession
+	cfg, err := r.openSession(dir, servers, req)
+	if err != nil {
 		return err
-	}
-	if cfg.SessionID == "" {
-		return errors.New("missing ACP sessionId")
 	}
 	r.sessionID = cfg.SessionID
 	if c.Accounts != nil {
@@ -186,4 +200,34 @@ func (c Client) withSession(ctx context.Context, req Request, fn func(*rpc, sess
 		c.Accounts.ObserveModels(ctx, models)
 	}
 	return fn(r, cfg)
+}
+
+func (r *rpc) openSession(dir string, servers []object, req Request) (sessionConfig, error) {
+	var cfg sessionConfig
+	if r.canLoad && req.Resume.ID != "" && len(req.Delta) > 0 {
+		// Kiro replays old messages and metering during load. No prompt is
+		// pending yet, so rpc.handle ignores these even without a replay flag.
+		err := r.call("session/load", object{"sessionId": req.Resume.ID, "cwd": dir, "mcpServers": servers}, &cfg, nil)
+		switch {
+		case err == nil:
+			// V3 omits sessionId from a successful load response.
+			if cfg.SessionID != "" && cfg.SessionID != req.Resume.ID {
+				return cfg, errors.New("unexpected ACP sessionId on load")
+			}
+			cfg.SessionID = req.Resume.ID
+			r.loaded = true
+			return cfg, nil
+		case !errors.Is(err, errLoadRejected):
+			return cfg, err
+		}
+	}
+	// No cached handle, unsupported load or a rejected (e.g. expired) ID.
+	// The complete transcript is still available; never retry a sent prompt.
+	if err := r.call("session/new", object{"cwd": dir, "mcpServers": servers}, &cfg, nil); err != nil {
+		return cfg, err
+	}
+	if cfg.SessionID == "" {
+		return cfg, errors.New("missing ACP sessionId")
+	}
+	return cfg, nil
 }

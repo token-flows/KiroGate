@@ -124,8 +124,16 @@ func (s *Server) routedChat(w http.ResponseWriter, r *http.Request, req *chatReq
 			w.Header().Set("X-Kiro-Account-ID", id)
 		}
 		w.Header().Del("X-Kiro-Ignored-Parameters")
+		w.Header().Del("X-Kiro-Session")
+		turn.OnSession = func(reused bool) {
+			status := "new"
+			if reused {
+				status = "reused"
+			}
+			w.Header().Set("X-Kiro-Session", status)
+		}
 		emitted := false
-		result, err := s.backend.Chat(ctx, turn, func(text string) error {
+		result, err := s.chatSession(ctx, r.Header, scope, id, req, turn, func(text string) error {
 			emitted = emitted || text != ""
 			return emit(text)
 		})

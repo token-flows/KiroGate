@@ -337,7 +337,7 @@ body:has(dialog[open]) { overflow:hidden }
 </dialog>
 <dialog id="key-usage" aria-labelledby="usage-title">
   <div class="actions"><h2 id="usage-title">用量明细</h2><button id="usage-close">关闭</button></div>
-  <p>积分优先采用 Kiro 实扣，缺失时按模型估算，不重复乘倍率。美元按未缓存的输入、输出单价估算，不是实际账单。</p>
+  <p>积分优先采用 Kiro 实扣，缺失时按模型估算，不重复乘倍率。美元按未缓存的输入、输出单价估算，不是实际账单。缓存率只统计上游返回缓存读取量的请求，复用 ACP 会话不等于命中缓存。</p>
   <div id="usage-data"></div>
 </dialog>
 <dialog id="playground" aria-labelledby="chat-title">

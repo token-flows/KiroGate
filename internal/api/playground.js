@@ -298,7 +298,13 @@ const playground = (() => {
       else formatAnswer(body, turn.answer)
       const footer = node('div', '', 'message-info')
       if (turn.credits != null) footer.append(node('span', `${turn.credits} 积分`, 'cost'))
+      if (turn.session) footer.append(node('span', turn.session === 'reused' ? 'ACP 会话已复用' : 'ACP 新会话'))
       if (turn.usage) footer.append(node('span', `输入 ${turn.usage.prompt_tokens} · 输出 ${turn.usage.completion_tokens} Tokens`))
+      if (turn.status === 'done') {
+        const cached = turn.usage?.prompt_tokens_details?.cached_tokens
+        const total = turn.usage?.prompt_tokens
+        footer.append(node('span', cached != null && total > 0 ? `缓存命中 ${(100 * cached / total).toFixed(1)}%（${cached} Tokens）` : '缓存率未上报'))
+      }
       if (turn.elapsed != null) footer.append(node('span', `耗时 ${turn.elapsed} s`))
       if (turn.answer && turn.status !== 'streaming') footer.append(copyButton(turn.answer))
       if (turn === current.turns.at(-1) && turn.status !== 'streaming') {
@@ -445,6 +451,7 @@ const playground = (() => {
     }
     try {
       const res = await adminRequest(base() + '/chat/completions', 'POST', body, controller.signal)
+      turn.session = res.headers.get('X-Kiro-Session')
       const chosen = res.headers.get('X-Kiro-Account-ID')
       if (chosen) turn.accountName = Array.from(account.options).find(opt => opt.value === chosen)?.label.split(' · ')[0] || chosen
       await readCompletion(res, chunk => {

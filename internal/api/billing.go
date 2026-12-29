@@ -29,6 +29,9 @@ type usage struct {
 	Requests         int64 `json:"requests"`
 	InputTokens      int64 `json:"inputTokens"`
 	OutputTokens     int64 `json:"outputTokens"`
+	ReusedSessions   int64 `json:"reusedSessions"` // successful ACP loads, not prompt cache hits
+	CachedTokens     int64 `json:"cachedTokens"`
+	CacheInputTokens int64 `json:"cacheInputTokens"` // only inputs with reported cache reads
 	CostNanos        int64 `json:"costNanos"`
 	CreditsNanos     int64 `json:"creditsNanos"`
 	EstimatedCredits int64 `json:"estimatedCredits"` // number of turns using fallback credits
@@ -39,6 +42,9 @@ func (u *usage) add(delta usage) {
 	u.Requests += delta.Requests
 	u.InputTokens = addCount(u.InputTokens, delta.InputTokens)
 	u.OutputTokens = addCount(u.OutputTokens, delta.OutputTokens)
+	u.ReusedSessions += delta.ReusedSessions
+	u.CachedTokens = addCount(u.CachedTokens, delta.CachedTokens)
+	u.CacheInputTokens = addCount(u.CacheInputTokens, delta.CacheInputTokens)
 	u.CostNanos = addCount(u.CostNanos, delta.CostNanos)
 	u.CreditsNanos = addCount(u.CreditsNanos, delta.CreditsNanos)
 	u.EstimatedCredits += delta.EstimatedCredits
@@ -132,9 +138,16 @@ func inputTokens(req *chatRequest, functions []acp.Function) int64 {
 
 func bill(model string, req *chatRequest, functions []acp.Function, output tokenCounter, result acp.Result) usage {
 	u := usage{Requests: 1}
+	if result.Reused {
+		u.ReusedSessions = 1
+	}
 	if result.Tokens != nil {
 		u.InputTokens = max(0, result.Tokens.Prompt)
 		u.OutputTokens = max(0, result.Tokens.Completion)
+		if details := result.Tokens.Details; details != nil {
+			u.CachedTokens = details.Cached
+			u.CacheInputTokens = u.InputTokens
+		}
 	} else {
 		u.EstimatedTokens = 1
 		u.InputTokens = inputTokens(req, functions)

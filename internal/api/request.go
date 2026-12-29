@@ -11,6 +11,8 @@ import (
 )
 
 type chatRequest struct {
+	// Normalized text history, retained only for the duration of this request.
+	history        []message
 	Model          string `json:"model"`
 	User           string `json:"user"`
 	PromptCacheKey string `json:"prompt_cache_key"`
@@ -196,9 +198,12 @@ func (req *chatRequest) prompt(ctx context.Context) (acp.Request, error) {
 	if len(pending) > 0 {
 		return turn, errors.New("missing tool result for assistant tool_calls")
 	}
+	if len(images) == 0 && history[len(history)-1].Role == "user" && !turn.RequireTool {
+		req.history = history
+	}
 	if len(history) > 1 {
-		// ACP has one user turn. Represent prior assistant calls and results as a
-		// transcript, with numbered references instead of embedding Base64 as text.
+		// Keep a full transcript for a new session or a rejected load. Use
+		// numbered image references instead of embedding Base64 as text.
 		transcript, err := json.Marshal(history)
 		if err != nil {
 			return turn, err

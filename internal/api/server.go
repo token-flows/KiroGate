@@ -29,10 +29,11 @@ type Backend interface {
 
 type Server struct {
 	*http.ServeMux
-	backend Backend
-	keys    *keyStore
-	key     string
-	timeout time.Duration
+	backend  Backend
+	sessions sessionCache
+	keys     *keyStore
+	key      string
+	timeout  time.Duration
 
 	mu       sync.Mutex
 	limit    int

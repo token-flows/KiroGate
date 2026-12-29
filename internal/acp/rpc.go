@@ -17,6 +17,7 @@ var (
 	ErrRateLimit     = errors.New("Kiro rate limit reached")
 	ErrQuota         = errors.New("Kiro monthly quota exhausted")
 	errInvalidOption = errors.New("Kiro rejected a session configuration value")
+	errLoadRejected  = errors.New("Kiro could not restore the session")
 )
 
 type object = map[string]any
@@ -38,6 +39,8 @@ type rpc struct {
 	out           *bufio.Scanner
 	nextID        int
 	sessionID     string
+	canLoad       bool
+	loaded        bool
 	promptPending bool
 	turn          *Result
 	bridge        *bridge
@@ -74,6 +77,10 @@ func (r *rpc) call(method string, params object, result any, emit func(string) e
 				if method == "session/set_config_option" {
 					return errInvalidOption
 				}
+			}
+			if method == "session/load" {
+				// The server rejected the load before any prompt was submitted.
+				return errLoadRejected
 			}
 			return fmt.Errorf("%s: ACP error %d", method, p.Error.Code)
 		}

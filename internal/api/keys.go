@@ -143,9 +143,10 @@ type billingKey struct{}
 // Snapshot permissions at admission. Account choice happens later, once
 // the model and session are known, and every retry uses the same scope.
 type keyScope struct {
-	id        string
-	allowed   []string
-	adminTest bool
+	id         string
+	generation string // sub-key rotation must invalidate previous session handles
+	allowed    []string
+	adminTest  bool
 }
 
 // Only /v1 may resolve a bearer token to a sub-key. The admin test routes
@@ -166,7 +167,7 @@ func (ks *keyStore) admit(w http.ResponseWriter, r *http.Request, id, secret str
 		writeJSON(w, 403, apiError("permission_error", "key_"+status, "API key is "+status+"."))
 		return nil, false
 	}
-	ctx := context.WithValue(r.Context(), billingKey{}, keyScope{id: id, allowed: k.BoundCredentialIDs, adminTest: r.PathValue("id") != ""})
+	ctx := context.WithValue(r.Context(), billingKey{}, keyScope{id: id, generation: k.Digest, allowed: k.BoundCredentialIDs, adminTest: r.PathValue("id") != ""})
 	if r.Method == http.MethodPost {
 		// The final cost is unknowable before the turn ends. Do not admit a
 		// second budgeted request against the same unsettled balance.

@@ -145,6 +145,11 @@ const keyPanel = (() => {
         if (usage.accountId) label.append(node('small', accounts.get(usage.accountId) || '已删除的账号'))
         const tokens = field('输入 / 输出 Tokens', `${usage.inputTokens} / ${usage.outputTokens}`)
         if (usage.estimatedTokens) tokens.append(node('small', `其中 ${usage.estimatedTokens} 次为本地估算`))
+        if (usage.reusedSessions) tokens.append(node('small', `ACP 会话复用 ${usage.reusedSessions} 次`))
+        if (usage.requests) {
+          const total = usage.cacheInputTokens
+          tokens.append(node('small', total > 0 ? `缓存命中 ${(100 * usage.cachedTokens / total).toFixed(1)}%（${usage.cachedTokens} / ${total}）` : '缓存率未上报'))
+        }
         const cost = field('积分 / 估算美元', `${amount(usage.creditsNanos)} / $${amount(usage.costNanos)}`)
         cost.append(node('small', `实扣 ${usage.requests - usage.estimatedCredits} 次 · 估算 ${usage.estimatedCredits} 次`))
         el.append(label, tokens, cost)

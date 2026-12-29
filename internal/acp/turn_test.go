@@ -8,6 +8,36 @@ import (
 	"testing"
 )
 
+func TestCacheDetails(t *testing.T) {
+	for _, tc := range []struct {
+		usage string
+		want  int64
+	}{
+		{`{"inputTokens":100,"outputTokens":4,"cachedReadTokens":61,"cachedWriteTokens":3}`, 61},
+		{`{"inputTokens":100,"outputTokens":4,"cacheReadInputTokens":0}`, 0},
+		{`{"prompt_tokens":100,"completion_tokens":4,"prompt_tokens_details":{"cached_tokens":100}}`, 100},
+		{`{"inputTokens":100,"outputTokens":4,"cachedReadTokens":null}`, -1},
+		{`{"inputTokens":100,"outputTokens":4,"cachedReadTokens":-1}`, -1},
+		{`{"inputTokens":100,"outputTokens":4,"cachedReadTokens":101}`, -1},
+		{`{"inputTokens":100,"outputTokens":4,"cachedWriteTokens":80}`, -1},
+	} {
+		var result Result
+		result.metering(json.RawMessage(`{"kind":"turn_completion","tokenUsage":` + tc.usage + `}`))
+		result.readTokens(json.RawMessage(`{"inputTokens":100,"outputTokens":4}`))
+		got := int64(-1)
+		if result.Tokens.Details != nil {
+			got = result.Tokens.Details.Cached
+		}
+		if got != tc.want || result.Tokens.Total != 104 {
+			t.Errorf("%s: got %d, total %d", tc.usage, got, result.Tokens.Total)
+		}
+		result.readTokens(json.RawMessage(`{"inputTokens":10,"outputTokens":5}`))
+		if result.Tokens.Details != nil {
+			t.Error("cache data carried into different totals")
+		}
+	}
+}
+
 func TestImageAndConfig(t *testing.T) {
 	client, ctx := testClient(t)
 	req := textRequest("other", "__image__")
@@ -27,6 +57,22 @@ func TestImageAndConfig(t *testing.T) {
 	t.Setenv("KIRO_TEST_NO_IMAGES", "true")
 	if _, err = client.Chat(ctx, req, nil); !errors.Is(err, ErrImages) {
 		t.Fatalf("unsupported images: %v", err)
+	}
+}
+
+func TestBridgeContinuation(t *testing.T) {
+	first, err := startBridge(nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.close()
+	next, err := startBridge(nil, first.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.close()
+	if first.name != next.name || first.config["url"] == next.config["url"] || first.config["headers"].([]object)[0]["value"] == next.config["headers"].([]object)[0]["value"] {
+		t.Fatal("reuse only the MCP name, not the listener or token")
 	}
 }
 
@@ -61,7 +107,7 @@ func TestIdentityAndUsage(t *testing.T) {
 		t.Fatalf("unexpected usage: %+v", result)
 	}
 	result.metering(json.RawMessage(`{"kind":"turn_completion","tokenUsage":{"inputTokens":10,"outputTokens":5}}`))
-	if result.Tokens == nil || *result.Tokens != (Tokens{10, 5, 15}) {
+	if result.Tokens == nil || *result.Tokens != (Tokens{Prompt: 10, Completion: 5, Total: 15}) {
 		t.Fatalf("explicit tokens: %+v", result)
 	}
 	result.readTokens(json.RawMessage(`{"inputTokens":null,"outputTokens":4}`))

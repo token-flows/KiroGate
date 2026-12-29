@@ -79,9 +79,31 @@ func fakeCLI() {
 				os.Exit(4)
 			}
 			resp["result"] = object{"protocolVersion": 1, "agentCapabilities": object{
+				"loadSession":        os.Getenv("KIRO_TEST_LOAD") != "",
 				"promptCapabilities": object{"image": os.Getenv("KIRO_TEST_NO_IMAGES") == ""},
 				"mcpCapabilities":    object{"http": true},
 			}}
+		case "session/load":
+			if os.Getenv("KIRO_TEST_LOAD") == "" || params["cwd"] != cwd || params["mcpServers"] == nil {
+				os.Exit(18)
+			}
+			switch params["sessionId"] {
+			case "expired":
+				resp["error"] = object{"code": -32602}
+			case "unauthorized":
+				resp["error"] = object{"code": -32000}
+			case "wrong":
+				resp["result"] = object{"sessionId": "not-requested"}
+			default:
+				id = params["sessionId"].(string)
+				for _, u := range []object{
+					{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "old reply"}},
+					{"sessionUpdate": "session_info_update", "_meta": object{"kiro": object{"kind": "turn_completion", "tokenUsage": object{"inputTokens": 500, "outputTokens": 50}}}},
+				} {
+					out.Encode(object{"jsonrpc": "2.0", "method": "session/update", "params": object{"sessionId": id, "update": u}})
+				}
+				resp["result"] = object{"configOptions": models()} // no repeated ID on V3
+			}
 		case "session/new":
 			servers := params["mcpServers"].([]any)
 			if len(servers) > 1 || params["cwd"] != cwd || !filepath.IsAbs(cwd) {
@@ -261,6 +283,49 @@ func TestSession(t *testing.T) {
 	_, err = client.Models(ctx)
 	if !errors.Is(err, ErrAuth) || strings.Contains(err.Error(), "private info") {
 		t.Fatalf("login error: %v", err)
+	}
+}
+
+func TestSessionLoad(t *testing.T) {
+	client, ctx := testClient(t)
+	t.Setenv("KIRO_TEST_LOAD", "yes")
+	first, err := client.Chat(ctx, textRequest("other", "initial"), nil)
+	if err != nil || first.Session.ID == "" || first.Reused {
+		t.Fatalf("new session: %+v %v", first, err)
+	}
+	for _, tc := range []struct {
+		id, load, want string
+		reused         bool
+	}{
+		{first.Session.ID, "yes", "other:delta", true},
+		{"expired", "yes", "other:full", false},
+		{first.Session.ID, "", "other:full", false},
+	} {
+		t.Setenv("KIRO_TEST_LOAD", tc.load)
+		req := textRequest("other", "full")
+		req.Resume.ID, req.Delta = tc.id, []Block{Text("delta")}
+		var answer strings.Builder
+		var announced bool
+		req.OnSession = func(reused bool) { announced = reused == tc.reused }
+		result, err := client.Chat(ctx, req, func(s string) error {
+			if !announced {
+				t.Fatal("session state must precede emission")
+			}
+			answer.WriteString(s)
+			return nil
+		})
+		if err != nil || answer.String() != tc.want || result.Reused != tc.reused || (result.Session.ID == first.Session.ID) != tc.reused || result.Tokens != nil || result.Credits == nil || *result.Credits != 0.75 {
+			t.Fatalf("load %+v: %q %+v %v", tc, answer.String(), result, err)
+		}
+	}
+	t.Setenv("KIRO_TEST_LOAD", "yes")
+	for _, id := range []string{"wrong", "unauthorized", first.Session.ID} {
+		req := textRequest("other", "must not retry")
+		req.Resume.ID, req.Delta = id, []Block{Text("__drop__")}
+		_, err := client.Chat(ctx, req, func(string) error { t.Fatal("unsafe retry"); return nil })
+		if err == nil || id == "unauthorized" && !errors.Is(err, ErrAuth) {
+			t.Fatalf("unexpected error for %s: %v", id, err)
+		}
 	}
 }
 

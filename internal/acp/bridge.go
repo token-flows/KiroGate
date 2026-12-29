@@ -26,7 +26,7 @@ type bridge struct {
 	listed    chan struct{}
 }
 
-func startBridge(functions []Function) (*bridge, error) {
+func startBridge(functions []Function, name string) (*bridge, error) {
 	var key [38]byte
 	if _, err := rand.Read(key[:]); err != nil {
 		return nil, err
@@ -36,7 +36,9 @@ func startBridge(functions []Function) (*bridge, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := "kiroacp-" + hex.EncodeToString(key[:6])
+	if name == "" {
+		name = "kiroacp-" + hex.EncodeToString(key[:6])
+	}
 	b := &bridge{name: name, functions: functions, inputs: make(map[string]json.RawMessage), listed: make(chan struct{}, 1), config: object{
 		"name": name, "type": "http", "url": "http://" + listener.Addr().String() + "/mcp",
 		"headers": []object{{"name": "Authorization", "value": token}},
