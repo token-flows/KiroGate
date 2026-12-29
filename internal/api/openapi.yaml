@@ -6,7 +6,9 @@ info:
     Chat Completions via Kiro CLI V3. Send all history, including assistant tool_calls
     and tool results, on every request. The proxy may restore a prior ACP session for
     an exact text continuation. New sessions receive the transcript with images attached separately.
-    Kiro credits are not tokens. Token counts are returned only when explicitly reported.
+    Kiro credits are not tokens. By default /v1 only reports measured token counts.
+    REPORT_ESTIMATED_USAGE=true also reports missing counts using local estimates, marked
+    in kiro_usage. This can change downstream billing. Admin test endpoints always include estimates.
     Sampling and output limits are sent only for exact options advertised by ACP.
     Check X-Kiro-Ignored-Parameters before relying on a limit.
 security:
@@ -107,6 +109,9 @@ paths:
                           properties:
                             at: {type: string, format: date-time}
                             accountId: {type: string, description: Account that completed this turn or cli.}
+                            sessionRef: {type: string, description: Non-resumable 12-character digest of the ACP session ID.}
+                            sessionTurn: {type: integer, description: Prompt number within this ACP session.}
+                            cacheSource: {type: string, enum: [upstream, credits, prefix], description: Absent when unknown.}
                             model: {type: string}
                             stream: {type: boolean}
         default: {$ref: '#/components/responses/Error'}
@@ -134,6 +139,36 @@ paths:
       requestBody: {$ref: '#/paths/~1v1~1chat~1completions/post/requestBody'}
       responses:
         '200': {$ref: '#/paths/~1v1~1chat~1completions/post/responses/200'}
+        default: {$ref: '#/components/responses/Error'}
+  /admin/config/usage-reporting:
+    get:
+      operationId: getUsageReporting
+      security: [{adminAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/UsageReporting'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: setUsageReporting
+      security: [{adminAuth: []}]
+      description: Persist whether to send estimates to downstream clients. Affects billing for new requests on all API keys.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+      responses:
+        '200': {$ref: '#/components/responses/UsageReporting'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: resetUsageReporting
+      security: [{adminAuth: []}]
+      description: Restore the REPORT_ESTIMATED_USAGE environment default.
+      responses:
+        '200': {$ref: '#/components/responses/UsageReporting'}
         default: {$ref: '#/components/responses/Error'}
   /admin/concurrency:
     get:
@@ -395,7 +430,9 @@ paths:
       description: >-
         Account routing prefers an existing healthy session binding, then applies priority or balanced selection.
         Without session headers the hint is derived from prompt_cache_key, user, or system and first user message plus tool names.
-        The proxy keeps an in-memory digest and a CLI-owned session handle for up to 60 minutes.
+        Session handles expire after 60 idle minutes. By default up to 4 CLI processes stay warm for
+        5 idle minutes, then the proxy can use session/load. Private sessions.json persists branch digests
+        and CLI handles for imported accounts only, never messages. The CLI manages its own session data.
         Reuse requires the same key, account, routing hints, model, settings and tool definitions, unchanged
         history including the exact prior assistant reply, and one new text user message. Images, interrupted
         turns, edits, concurrent branches or unavailable sessions can require a new session. Keep sending full history.
@@ -533,7 +570,7 @@ paths:
           description: Chat completion or a stream of chat.completion.chunk events.
           headers:
             X-Kiro-Session:
-              description: Whether the CLI restored the previous session. This does not measure upstream token cache hits.
+              description: Whether the previous session continued on a warm process or through session/load. This does not measure token cache hits.
               schema: {type: string, enum: [new, reused]}
             X-Kiro-Ignored-Parameters:
               description: Comma-separated sampling and token-limit parameters not offered as exact ACP configuration choices.
@@ -551,9 +588,26 @@ paths:
                   kiro_credits:
                     type: number
                     description: Kiro credits reported for this turn, not token counts.
+                  kiro_usage:
+                    type: object
+                    description: >-
+                      Usage provenance when estimate reporting is enabled, also in the final SSE usage chunk.
+                      Session details are included only for authenticated admin tests.
+                    properties:
+                      tokens_estimated: {type: boolean}
+                      cache_estimated: {type: boolean}
+                      cache_source: {type: string, enum: [upstream, credits, prefix, unknown]}
+                      session_mode: {type: string, enum: [new, warm, restored]}
+                      session_ref: {type: string}
+                      session_turn: {type: integer}
+                      delta_input_tokens: {type: integer, format: int64}
                   usage:
                     type: object
-                    description: Present only when the ACP provider reports per-turn token counts.
+                    description: >-
+                      Explicit ACP counts take precedence. With estimate reporting enabled, missing counts
+                      use local cl100k_base for text and tools. A resumed exact text branch under 5 minutes
+                      old can estimate cache reads from the prior prefix, capped by credit calibration for
+                      measured models with at least 4096 input tokens and positive reported credits.
                     properties:
                       prompt_tokens: {type: integer, format: int64}
                       completion_tokens: {type: integer, format: int64}
@@ -564,7 +618,7 @@ paths:
                           cached_tokens:
                             type: integer
                             format: int64
-                            description: Reported cache reads included in prompt_tokens. Omitted if unknown, even on a restored session.
+                            description: Cache reads included in prompt_tokens. See kiro_usage for estimate provenance. Omitted if unknown.
                   choices:
                     type: array
                     items:
@@ -634,9 +688,12 @@ components:
         requests: {type: integer, format: int64}
         inputTokens: {type: integer, format: int64}
         outputTokens: {type: integer, format: int64}
-        reusedSessions: {type: integer, format: int64, description: Turns served using a restored ACP session.}
-        cachedTokens: {type: integer, format: int64, description: Sum of reported cache reads.}
-        cacheInputTokens: {type: integer, format: int64, description: 'Total input of turns with reported cache reads. Hit rate = cachedTokens / cacheInputTokens; unknown when the denominator is zero.'}
+        deltaInputTokens: {type: integer, format: int64, description: 'Approximate new input sent to ACP, not the number of uncached tokens.'}
+        reusedSessions: {type: integer, format: int64, description: Warm and restored continuations combined.}
+        warmSessions: {type: integer, format: int64, description: Turns on an existing CLI process.}
+        cachedTokens: {type: integer, format: int64, description: Sum of reported and estimated cache reads.}
+        estimatedCache: {type: integer, format: int64, description: Turns with estimated cache reads.}
+        cacheInputTokens: {type: integer, format: int64, description: 'Input of turns with available cache data only. Hit rate = cachedTokens / cacheInputTokens; unknown when the denominator is zero.'}
         costNanos: {type: integer, format: int64, description: Estimated USD in billionths.}
         creditsNanos: {type: integer, format: int64, description: Charged credits in billionths.}
         estimatedCredits: {type: integer, description: Number of turns with estimated credits.}
@@ -685,6 +742,17 @@ components:
             properties:
               key: {type: string}
               item: {$ref: '#/components/schemas/KeySummary'}
+    UsageReporting:
+      description: Effective estimate reporting policy, environment default and override state.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [enabled, defaultEnabled, overridden]
+            properties:
+              enabled: {type: boolean}
+              defaultEnabled: {type: boolean}
+              overridden: {type: boolean}
     Concurrency:
       description: Effective request limit, environment fallback and supported override range.
       content:

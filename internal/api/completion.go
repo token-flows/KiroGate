@@ -21,6 +21,7 @@ type completion struct {
 	model           string
 	stream          bool
 	includeUsage    bool
+	usageMeta       object
 	legacyFunctions bool
 	started         bool
 	text            strings.Builder
@@ -118,7 +119,40 @@ func (c *completion) emit(text string) error {
 	return c.write(text[:len(text)-keep])
 }
 
-func addMetering(data object, result acp.Result) {
+// Estimates are opt-in on /v1 and are never presented as measured credits.
+// Keep the standard usage shape intact for OpenAI-compatible relays.
+func (c *completion) report(result *acp.Result, row charge, admin bool) {
+	if result.Tokens == nil {
+		result.Tokens = &acp.Tokens{Prompt: row.InputTokens, Completion: row.OutputTokens, Total: addCount(row.InputTokens, row.OutputTokens)}
+	}
+	if row.EstimatedCache != 0 {
+		tokens := *result.Tokens
+		tokens.Details = &acp.PromptDetails{Cached: row.CachedTokens}
+		result.Tokens = &tokens
+	}
+	source := row.CacheSource
+	if source == "" {
+		source = "unknown"
+	}
+	c.usageMeta = object{"tokens_estimated": row.EstimatedTokens != 0, "cache_estimated": row.EstimatedCache != 0, "cache_source": source}
+	if admin {
+		mode := "new"
+		if result.Warm {
+			mode = "warm"
+		} else if result.Reused {
+			mode = "restored"
+		}
+		c.usageMeta["session_mode"] = mode
+		c.usageMeta["session_ref"] = row.SessionRef
+		c.usageMeta["session_turn"] = row.SessionTurn
+		c.usageMeta["delta_input_tokens"] = row.DeltaInputTokens
+	}
+}
+
+func (c *completion) addMetering(data object, result acp.Result) {
+	if c.usageMeta != nil {
+		data["kiro_usage"] = c.usageMeta
+	}
 	if result.Tokens != nil {
 		data["usage"] = result.Tokens
 	}
@@ -154,7 +188,7 @@ func (c *completion) finish(reason string, result acp.Result) {
 			msg["content"] = nil
 		}
 		data := c.response("chat.completion", object{"message": msg, "finish_reason": reason})
-		addMetering(data, result)
+		c.addMetering(data, result)
 		writeJSON(c.writer, http.StatusOK, data)
 		return
 	}
@@ -169,7 +203,7 @@ func (c *completion) finish(reason string, result acp.Result) {
 	}
 	if c.includeUsage && (result.Tokens != nil || result.Credits != nil) {
 		data := object{"id": c.id, "object": "chat.completion.chunk", "created": c.created, "model": c.model, "choices": []object{}, "usage": nil}
-		addMetering(data, result)
+		c.addMetering(data, result)
 		if c.event(data) != nil {
 			return
 		}

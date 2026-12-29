@@ -119,6 +119,19 @@ func (p *scheduler) remember(key, id string, now time.Time) {
 	}
 }
 
+// RestoreAffinity seeds only routing preferences on startup. choose still
+// enforces the live binding, model, health, reserve and capacity filters.
+func (s *Store) RestoreAffinity(hint, id string, seen time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if previous, ok := s.pool.sticky[hint]; ok && !seen.After(previous.seen) {
+		return
+	}
+	if hint != "" && s.index(id) >= 0 && time.Since(seen) < time.Hour {
+		s.pool.remember(hint, id, seen)
+	}
+}
+
 func (s *Store) Mode() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

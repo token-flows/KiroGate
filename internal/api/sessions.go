@@ -22,11 +22,14 @@ const (
 type sessionCache struct {
 	mu      sync.Mutex
 	entries map[[32]byte]sessionEntry
+	path    string
 }
 
 type sessionEntry struct {
-	session acp.Session
-	expires time.Time
+	acp.Session
+	Hint        string `json:"hint,omitempty"`
+	AccountHash string `json:"accountHash,omitempty"`
+	memoryOnly  bool
 }
 
 // A CLI session is mutable. Consume its handle before starting the turn, so
@@ -34,33 +37,49 @@ type sessionEntry struct {
 func (c *sessionCache) take(key [32]byte, now time.Time) acp.Session {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e := c.entries[key]
-	delete(c.entries, key)
-	if now.Before(e.expires) {
-		return e.session
+	e, ok := c.entries[key]
+	if !ok {
+		return acp.Session{}
 	}
-	return acp.Session{}
+	delete(c.entries, key)
+	if age := now.Sub(e.LastUsed); age < 0 || age >= sessionTTL {
+		return acp.Session{}
+	}
+	// Never advance a handle that a restart could still find on disk. If
+	// removal fails, the old snapshot is safe only because we replay in full.
+	if !e.memoryOnly && !c.persist(now) {
+		return acp.Session{}
+	}
+	return e.Session
 }
 
 func (c *sessionCache) put(key [32]byte, session acp.Session, now time.Time) {
+	c.remember(key, sessionEntry{Session: session}, now)
+}
+
+func (c *sessionCache) remember(key [32]byte, entry sessionEntry, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
 		c.entries = make(map[[32]byte]sessionEntry)
 	}
-	c.entries[key] = sessionEntry{session, now.Add(sessionTTL)}
+	entry.LastUsed = now
+	c.entries[key] = entry
 	if len(c.entries) > maxSessions {
 		oldest := key
 		for k, e := range c.entries {
-			if !now.Before(e.expires) {
+			if now.Sub(e.LastUsed) >= sessionTTL {
 				delete(c.entries, k)
-			} else if e.expires.Before(c.entries[oldest].expires) {
+			} else if e.LastUsed.Before(c.entries[oldest].LastUsed) {
 				oldest = k
 			}
 		}
 		if len(c.entries) > maxSessions {
 			delete(c.entries, oldest)
 		}
+	}
+	if !entry.memoryOnly {
+		c.persist(now) // Best effort: the turn has already completed.
 	}
 }
 
@@ -69,11 +88,12 @@ func (s *Server) chatSession(ctx context.Context, h http.Header, scope keyScope,
 	if len(history) == 0 {
 		return s.backend.Chat(ctx, turn, emit)
 	}
+	turn.KeepAlive = true
 	// Unlike sticky routing, use the complete identity, configuration and
 	// messages, without truncation. JSON framing separates arbitrary strings.
 	prefix := sha256.New()
 	enc := json.NewEncoder(prefix)
-	if err := enc.Encode([]any{scope.id, scope.generation, scope.adminTest, account,
+	if err := enc.Encode([]any{digestKey(s.key), scope.id, scope.generation, scope.adminTest, account,
 		h.Get("X-Session-ID"), h.Get("X-Conversation-ID"), req.PromptCacheKey, req.User,
 		turn.Model, turn.Effort, turn.Sampling, turn.Functions}); err != nil {
 		return acp.Result{}, err
@@ -86,8 +106,10 @@ func (s *Server) chatSession(ctx context.Context, h http.Header, scope keyScope,
 	for i, m := range history {
 		if i == len(history)-2 && m.Role == "assistant" && len(m.ToolCalls) == 0 {
 			reply := sha256.Sum256([]byte(m.Content))
-			turn.Resume = s.sessions.take(branch(reply[:]), time.Now())
+			now := time.Now()
+			turn.Resume = s.sessions.take(branch(reply[:]), now)
 			if turn.Resume.ID != "" {
+				turn.ResumeAge = now.Sub(turn.Resume.LastUsed)
 				turn.Delta = []acp.Block{acp.Text(history[len(history)-1].Content)}
 			}
 		}
@@ -101,7 +123,13 @@ func (s *Server) chatSession(ctx context.Context, h http.Header, scope keyScope,
 		return emit(text)
 	})
 	if err == nil && ctx.Err() == nil && result.StopReason == "end_turn" && result.Call == nil && result.Session.ID != "" {
-		s.sessions.put(branch(answer.Sum(nil)), result.Session, time.Now())
+		// A local CLI login has no stable identity we can verify on restart.
+		entry := sessionEntry{Session: result.Session, memoryOnly: account == "cli" || account == ""}
+		if !entry.memoryOnly && scope.id != "" {
+			entry.Hint = sessionHint(h, scope.id, req)
+			entry.AccountHash = digestKey(account)
+		}
+		s.sessions.remember(branch(answer.Sum(nil)), entry, time.Now())
 	}
 	return result, err
 }

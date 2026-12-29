@@ -12,12 +12,13 @@ import (
 )
 
 var (
-	ErrAuth          = errors.New("Kiro CLI authentication required")
-	ErrModel         = errors.New("model not offered by this Kiro session")
-	ErrRateLimit     = errors.New("Kiro rate limit reached")
-	ErrQuota         = errors.New("Kiro monthly quota exhausted")
-	errInvalidOption = errors.New("Kiro rejected a session configuration value")
-	errLoadRejected  = errors.New("Kiro could not restore the session")
+	ErrAuth            = errors.New("Kiro CLI authentication required")
+	ErrModel           = errors.New("model not offered by this Kiro session")
+	ErrRateLimit       = errors.New("Kiro rate limit reached")
+	ErrQuota           = errors.New("Kiro monthly quota exhausted")
+	errInvalidOption   = errors.New("Kiro rejected a session configuration value")
+	errLoadRejected    = errors.New("Kiro could not restore the session")
+	errNoPromptWritten = errors.New("Kiro process closed before prompt write")
 )
 
 type object = map[string]any
@@ -35,7 +36,7 @@ type packet struct {
 // Each process has only one outstanding client request. Server-to-client calls
 // can have overlapping IDs and must be handled even while waiting for a reply.
 type rpc struct {
-	in            *json.Encoder
+	in            io.Writer
 	out           *bufio.Scanner
 	nextID        int
 	sessionID     string
@@ -49,7 +50,21 @@ type rpc struct {
 
 func (r *rpc) call(method string, params object, result any, emit func(string) error) error {
 	r.nextID++
-	if err := r.in.Encode(object{"jsonrpc": "2.0", "id": r.nextID, "method": method, "params": params}); err != nil {
+	frame, err := json.Marshal(object{"jsonrpc": "2.0", "id": r.nextID, "method": method, "params": params})
+	if err != nil {
+		return err
+	}
+	// Only a zero-byte failure proves the old child could not start the turn.
+	// A partial write or EOF while waiting for a response is never replayed.
+	frame = append(frame, '\n')
+	n, err := r.in.Write(frame)
+	if err != nil || n != len(frame) {
+		if n == 0 && method == "session/prompt" {
+			return errNoPromptWritten
+		}
+		if err == nil {
+			err = io.ErrShortWrite
+		}
 		return fmt.Errorf("write %s: %w", method, err)
 	}
 	r.promptPending = method == "session/prompt"
@@ -103,7 +118,7 @@ func (r *rpc) handle(p packet, emit func(string) error) error {
 			token, err := r.accessToken()
 			if err != nil {
 				reply["error"] = object{"code": -32000, "message": "Authentication required"}
-				_ = r.in.Encode(reply)
+				_ = json.NewEncoder(r.in).Encode(reply)
 				return errors.Join(ErrAuth, err)
 			}
 			reply["result"] = token
@@ -112,7 +127,7 @@ func (r *rpc) handle(p packet, emit func(string) error) error {
 		default:
 			reply["error"] = object{"code": -32601, "message": "Method not found"}
 		}
-		if err := r.in.Encode(reply); err != nil {
+		if err := json.NewEncoder(r.in).Encode(reply); err != nil {
 			return err
 		}
 		if p.Method == "session/request_permission" && r.promptPending && r.bridge != nil {

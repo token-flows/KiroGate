@@ -28,7 +28,11 @@ func (b *sessionBackend) Chat(_ context.Context, turn acp.Request, emit func(str
 		id = fmt.Sprintf("private-id-%d", len(b.calls))
 	}
 	turn.OnSession(reused)
-	result := acp.Result{Session: acp.Session{ID: id}, Reused: reused, StopReason: "end_turn"}
+	session := acp.Session{ID: id, Turn: turn.Resume.Turn + 1}
+	if len(turn.Functions) > 0 {
+		session.BridgeName = "kiroacp-0123456789ab"
+	}
+	result := acp.Result{Session: session, Reused: reused, ReuseAge: turn.ResumeAge, StopReason: "end_turn"}
 	if reused {
 		result.Tokens = &acp.Tokens{Prompt: 100, Completion: 5, Total: 105, Details: &acp.PromptDetails{Cached: 80}}
 	}
@@ -71,26 +75,32 @@ func TestSessionContinuation(t *testing.T) {
 	}
 }
 
+func askSession(t *testing.T, s *Server, history, opts, header string, scope keyScope, account string) acp.Request {
+	t.Helper()
+	var req chatRequest
+	if err := json.Unmarshal([]byte(`{"messages":[`+history+`]`+opts+`}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	turn, err := req.prompt(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn.OnSession = func(bool) {}
+	_, err = s.chatSession(ctx, http.Header{"X-Session-Id": {header}}, scope, account, &req, turn, func(string) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := s.backend.(*sessionBackend).calls
+	return calls[len(calls)-1]
+}
+
 func TestSessionBranchIsolation(t *testing.T) {
 	backend := &sessionBackend{}
 	s := New(backend, "secret", time.Minute, 2)
 	ask := func(history, opts, header string, scope keyScope, account string) string {
 		t.Helper()
-		var req chatRequest
-		if err := json.Unmarshal([]byte(`{"messages":[`+history+`]`+opts+`}`), &req); err != nil {
-			t.Fatal(err)
-		}
-		ctx := context.Background()
-		turn, err := req.prompt(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		turn.OnSession = func(bool) {}
-		_, err = s.chatSession(ctx, http.Header{"X-Session-Id": {header}}, scope, account, &req, turn, func(string) error { return nil })
-		if err != nil {
-			t.Fatal(err)
-		}
-		return backend.calls[len(backend.calls)-1].Resume.ID
+		return askSession(t, s, history, opts, header, scope, account).Resume.ID
 	}
 	scope := keyScope{id: "key", generation: "v1"}
 	hint := strings.Repeat("a", 4096)

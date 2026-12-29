@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"time"
 )
 
 var (
@@ -33,10 +34,13 @@ type Function struct {
 }
 
 // Session is an internal continuation handle, never a client routing hint.
-// Keep the model-facing MCP name stable, not the server, URL or credentials.
+// Only the MCP name survives a reload; each fresh CLI gets a new listener and secret.
 type Session struct {
-	ID         string
-	bridgeName string
+	ID         string    `json:"id"`
+	BridgeName string    `json:"bridgeName,omitempty"`
+	Turn       int       `json:"turn"`
+	LastUsed   time.Time `json:"lastUsed"`
+	live       *lease    // process-local, single use; never serialized
 }
 
 type Request struct {
@@ -44,6 +48,8 @@ type Request struct {
 	Prompt []Block
 	// Send Delta instead of Prompt only after a successful load.
 	Resume      Session
+	ResumeAge   time.Duration
+	KeepAlive   bool
 	Delta       []Block
 	OnSession   func(reused bool)
 	Effort      string
@@ -59,14 +65,16 @@ type Call struct {
 }
 
 type Result struct {
-	Session    Session  `json:"-"` // only when the CLI supports session/load
-	Reused     bool     `json:"-"`
-	Model      string   `json:"-"` // selected model for billing the kiro-default alias
-	StopReason string   `json:"stopReason"`
-	Call       *Call    `json:"-"`
-	Credits    *float64 `json:"-"`
-	Tokens     *Tokens  `json:"-"`
-	Ignored    []string `json:"-"`
+	Session    Session       `json:"-"` // only when the CLI supports session/load
+	Reused     bool          `json:"-"`
+	Warm       bool          `json:"-"` // same CLI process, not necessarily a cache hit
+	ReuseAge   time.Duration `json:"-"`
+	Model      string        `json:"-"` // selected model for billing the kiro-default alias
+	StopReason string        `json:"stopReason"`
+	Call       *Call         `json:"-"`
+	Credits    *float64      `json:"-"`
+	Tokens     *Tokens       `json:"-"`
+	Ignored    []string      `json:"-"`
 }
 
 type Tokens struct {

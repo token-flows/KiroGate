@@ -73,10 +73,13 @@ func (k keySummary) status(now time.Time) string {
 
 type charge struct {
 	usage
-	Model     string    `json:"model"`
-	AccountID string    `json:"accountId,omitempty"`
-	At        time.Time `json:"at"`
-	Stream    bool      `json:"stream"`
+	SessionRef  string    `json:"sessionRef,omitempty"`
+	SessionTurn int       `json:"sessionTurn,omitempty"`
+	CacheSource string    `json:"cacheSource,omitempty"`
+	Model       string    `json:"model"`
+	AccountID   string    `json:"accountId,omitempty"`
+	At          time.Time `json:"at"`
+	Stream      bool      `json:"stream"`
 }
 
 // keyRecord is disk-only. Admin responses explicitly select safe fields.
@@ -167,7 +170,11 @@ func (ks *keyStore) admit(w http.ResponseWriter, r *http.Request, id, secret str
 		writeJSON(w, 403, apiError("permission_error", "key_"+status, "API key is "+status+"."))
 		return nil, false
 	}
-	ctx := context.WithValue(r.Context(), billingKey{}, keyScope{id: id, generation: k.Digest, allowed: k.BoundCredentialIDs, adminTest: r.PathValue("id") != ""})
+	scope := keyScope{id: id, generation: k.Digest, allowed: k.BoundCredentialIDs, adminTest: r.PathValue("id") != ""}
+	if scope.adminTest {
+		scope.generation = digestKey(k.Digest + ":" + bearer(r))
+	}
+	ctx := context.WithValue(r.Context(), billingKey{}, scope)
 	if r.Method == http.MethodPost {
 		// The final cost is unknowable before the turn ends. Do not admit a
 		// second budgeted request against the same unsettled balance.

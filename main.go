@@ -59,7 +59,21 @@ func main() {
 		log.Fatal("MAX_CONCURRENCY must be a positive integer")
 	}
 
-	client := acp.Client{Binary: binary}
+	idleLimit, err := strconv.Atoi(env("ACP_MAX_IDLE", "4"))
+	if err != nil || idleLimit < 0 || idleLimit > 128 {
+		log.Fatal("ACP_MAX_IDLE must be 0-128")
+	}
+	idleTimeout, err := time.ParseDuration(env("ACP_IDLE_TIMEOUT", "5m"))
+	if err != nil || idleTimeout <= 0 || idleTimeout > time.Hour {
+		log.Fatal("ACP_IDLE_TIMEOUT must be a positive duration up to 1h")
+	}
+	reportEstimates, err := strconv.ParseBool(env("REPORT_ESTIMATED_USAGE", "false"))
+	if err != nil {
+		log.Fatal("REPORT_ESTIMATED_USAGE must be true or false")
+	}
+	pool := acp.NewPool(idleLimit, idleTimeout)
+	defer pool.Close()
+	client := acp.Client{Binary: binary, Pool: pool}
 	var stateDir string
 	if adminKey != "" {
 		home, err := os.UserHomeDir()
@@ -73,9 +87,13 @@ func main() {
 		}
 	}
 	mux := api.New(client, key, timeout, limit)
+	mux.ReportEstimates.Store(reportEstimates)
 	if client.Accounts != nil {
 		if err := api.RegisterAdmin(mux, adminKey, client.Accounts, filepath.Join(stateDir, "concurrency.json")); err != nil {
 			log.Fatal(err)
+		}
+		if err := mux.EnableSessionStore(filepath.Join(stateDir, "sessions.json")); err != nil {
+			log.Printf("%v; using in-memory session mappings", err)
 		}
 	}
 

@@ -26,25 +26,32 @@ func nanos(value float64) int64 {
 func addCount(a, b int64) int64 { return a + min(math.MaxInt64-a, b) }
 
 type usage struct {
-	Requests         int64 `json:"requests"`
-	InputTokens      int64 `json:"inputTokens"`
-	OutputTokens     int64 `json:"outputTokens"`
-	ReusedSessions   int64 `json:"reusedSessions"` // successful ACP loads, not prompt cache hits
-	CachedTokens     int64 `json:"cachedTokens"`
-	CacheInputTokens int64 `json:"cacheInputTokens"` // only inputs with reported cache reads
-	CostNanos        int64 `json:"costNanos"`
-	CreditsNanos     int64 `json:"creditsNanos"`
-	EstimatedCredits int64 `json:"estimatedCredits"` // number of turns using fallback credits
-	EstimatedTokens  int64 `json:"estimatedTokens"`  // number of turns using local BPE counts
+	cacheMethod      string // per-turn provenance; persisted on charge only
+	Requests         int64  `json:"requests"`
+	InputTokens      int64  `json:"inputTokens"`
+	DeltaInputTokens int64  `json:"deltaInputTokens"` // text sent this turn, not the uncached input
+	OutputTokens     int64  `json:"outputTokens"`
+	ReusedSessions   int64  `json:"reusedSessions"` // successful ACP continuations, not prompt cache hits
+	WarmSessions     int64  `json:"warmSessions"`   // reused CLI processes
+	CachedTokens     int64  `json:"cachedTokens"`
+	CacheInputTokens int64  `json:"cacheInputTokens"` // only inputs with reported or estimated cache reads
+	EstimatedCache   int64  `json:"estimatedCache"`   // turns with estimated cache reads, including zero
+	CostNanos        int64  `json:"costNanos"`
+	CreditsNanos     int64  `json:"creditsNanos"`
+	EstimatedCredits int64  `json:"estimatedCredits"` // number of turns using fallback credits
+	EstimatedTokens  int64  `json:"estimatedTokens"`  // number of turns using local BPE counts
 }
 
 func (u *usage) add(delta usage) {
 	u.Requests += delta.Requests
 	u.InputTokens = addCount(u.InputTokens, delta.InputTokens)
+	u.DeltaInputTokens = addCount(u.DeltaInputTokens, delta.DeltaInputTokens)
 	u.OutputTokens = addCount(u.OutputTokens, delta.OutputTokens)
 	u.ReusedSessions += delta.ReusedSessions
+	u.WarmSessions += delta.WarmSessions
 	u.CachedTokens = addCount(u.CachedTokens, delta.CachedTokens)
 	u.CacheInputTokens = addCount(u.CacheInputTokens, delta.CacheInputTokens)
+	u.EstimatedCache += delta.EstimatedCache
 	u.CostNanos = addCount(u.CostNanos, delta.CostNanos)
 	u.CreditsNanos = addCount(u.CreditsNanos, delta.CreditsNanos)
 	u.EstimatedCredits += delta.EstimatedCredits
@@ -116,9 +123,10 @@ func countText(text string) int64 {
 	return c.count + countBlock(c.pending)
 }
 
-func inputTokens(req *chatRequest, functions []acp.Function) int64 {
+func inputTokens(req *chatRequest, functions []acp.Function) (total, last int64) {
 	var count int64
-	for _, m := range req.Messages {
+	for i, m := range req.Messages {
+		before := count
 		parts, _ := contentParts(m.Content, true) // already validated by prompt
 		for _, part := range parts {
 			if part.Type == "text" && part.Text != nil {
@@ -128,18 +136,28 @@ func inputTokens(req *chatRequest, functions []acp.Function) int64 {
 		for _, call := range m.ToolCalls {
 			count += countText(call.Function.Name) + countText(call.Function.Arguments)
 		}
+		if i == len(req.Messages)-1 {
+			last = count - before
+		}
 	}
 	for _, f := range functions {
 		schema, _ := json.Marshal(f.Parameters)
 		count += countText(f.Name) + countText(f.Description) + countText(string(schema))
 	}
-	return max(1, count)
+	return max(1, count), last
 }
 
 func bill(model string, req *chatRequest, functions []acp.Function, output tokenCounter, result acp.Result) usage {
 	u := usage{Requests: 1}
 	if result.Reused {
 		u.ReusedSessions = 1
+	}
+	if result.Warm {
+		u.WarmSessions = 1
+	}
+	var localInput, last int64
+	if result.Tokens == nil || result.Reused {
+		localInput, last = inputTokens(req, functions)
 	}
 	if result.Tokens != nil {
 		u.InputTokens = max(0, result.Tokens.Prompt)
@@ -150,11 +168,20 @@ func bill(model string, req *chatRequest, functions []acp.Function, output token
 		}
 	} else {
 		u.EstimatedTokens = 1
-		u.InputTokens = inputTokens(req, functions)
+		u.InputTokens = localInput
 		u.OutputTokens = output.count + countBlock(output.pending)
 		if result.Call != nil {
 			u.OutputTokens += countText(result.Call.Name) + countText(result.Call.Arguments)
 		}
+	}
+	u.DeltaInputTokens = u.InputTokens
+	if result.Reused {
+		u.DeltaInputTokens = last
+	}
+	if result.Tokens != nil && result.Tokens.Details != nil {
+		u.cacheMethod = "upstream"
+	} else {
+		u.cacheEstimate(model, req, result, localInput, last)
 	}
 	in, out, conversion := modelRates(model, u.InputTokens)
 	cost := (float64(u.InputTokens)*in + float64(u.OutputTokens)*out) / 1_000_000

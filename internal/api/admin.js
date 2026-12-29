@@ -12,6 +12,12 @@ function node(tag, text, style = '') {
   return el
 }
 
+function cacheLabel(cached, total, source) {
+  if (cached == null || !(total > 0)) return '缓存率未知'
+  const method = {credits: '积分校准估算', prefix: '前缀估算', mixed: '含估算', upstream: '上游实报'}[source]
+  return `缓存命中 ${(100 * cached / total).toFixed(1)}%（${cached} / ${total}）${method ? ' · ' + method : ''}`
+}
+
 function clearInput() {
   selected = []
   $('file').value = $('json').value = ''
@@ -74,6 +80,23 @@ async function adminRequest(path, method = 'GET', body, signal) {
 
 async function api(path = '/accounts', method, body, signal) {
   return (await adminRequest(path, method, body, signal)).json()
+}
+
+function showReporting({enabled, overridden, defaultEnabled}) {
+  const status = enabled ? '实报优先，缺失时补充估算' : '仅上报实测值'
+  $('reporting-state').textContent = `${status} · ${overridden ? '管理页设置' : '环境默认值'}`
+  $('reporting-toggle').textContent = enabled ? '关闭估算上报' : '开启估算上报'
+  $('reporting-reset').hidden = !overridden
+  const change = (next, reset) => {
+    const action = next ? '开启' : '关闭'
+    if (next !== enabled && !confirm(`${action}所有 API Key 的估算上报？这可能改变 TokenFlows 对新请求的计费。`)) return
+    run(async () => {
+      const updated = await api('/config/usage-reporting', reset ? 'DELETE' : 'PUT', reset ? undefined : JSON.stringify({enabled: next}))
+      showReporting(updated)
+    })
+  }
+  $('reporting-toggle').onclick = () => change(!enabled, false)
+  $('reporting-reset').onclick = () => change(defaultEnabled, true)
 }
 
 function showLimit({maxConcurrency, defaultConcurrency, overridden, maximum}) {
@@ -438,9 +461,10 @@ $('login').querySelector('form').onsubmit = event => {
   key = $('key').value.trim()
   $('key').value = ''
   run(async () => {
-    const [accounts, settings] = await Promise.all([api(), api('/concurrency')])
+    const [accounts, settings, reporting] = await Promise.all([api(), api('/concurrency'), api('/config/usage-reporting')])
     render(accounts)
     showLimit(settings)
+    showReporting(reporting)
     $('login').hidden = true
     $('workspace').hidden = $('lock').hidden = false
   })

@@ -58,8 +58,13 @@ func RegisterAdmin(mux *Server, key string, store *accounts.Store, limitPath str
 	if err != nil {
 		return err
 	}
+	reporting, err := mux.reportingHandler(filepath.Join(filepath.Dir(limitPath), "usage-reporting.json"))
+	if err != nil {
+		return err
+	}
 	mux.registerKeys(admin)
 	for _, method := range []string{"GET", "PUT", "DELETE"} {
+		mux.HandleFunc(method+" /admin/config/usage-reporting", admin.protected(reporting))
 		mux.HandleFunc(method+" /admin/concurrency", admin.protected(settings))
 	}
 	page := func(kind string, body []byte) http.HandlerFunc {
@@ -84,7 +89,7 @@ func RegisterAdmin(mux *Server, key string, store *accounts.Store, limitPath str
 				return
 			}
 			// Explicit account tests use a singleton pool and never escape it.
-			ctx := context.WithValue(r.Context(), billingKey{}, keyScope{allowed: []string{id}, adminTest: true})
+			ctx := context.WithValue(r.Context(), billingKey{}, keyScope{generation: digestKey(key), allowed: []string{id}, adminTest: true})
 			next(w, r.WithContext(ctx))
 		})
 	}

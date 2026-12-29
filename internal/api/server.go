@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"kiroacp/internal/accounts"
@@ -31,9 +32,12 @@ type Server struct {
 	*http.ServeMux
 	backend  Backend
 	sessions sessionCache
-	keys     *keyStore
-	key      string
-	timeout  time.Duration
+	// ReportEstimates opts downstream consumers into estimated OpenAI usage.
+	// Admin overrides are snapshotted once per request.
+	ReportEstimates atomic.Bool
+	keys            *keyStore
+	key             string
+	timeout         time.Duration
 
 	mu       sync.Mutex
 	limit    int
@@ -202,7 +206,8 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	keyID := scope.id
 	var output tokenCounter
 	emit := c.emit
-	if keyID != "" {
+	report := (scope.adminTest || s.ReportEstimates.Load()) && (!req.Stream || c.includeUsage)
+	if keyID != "" || report {
 		emit = func(text string) error {
 			output.append(text)
 			return c.emit(text)
@@ -229,15 +234,29 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		backendError(r.Context(), w, c, errors.New("unexpected ACP stop reason"))
 		return
 	}
-	// Settle once, independently of stream_options. Failed or cancelled
-	// backend turns never reach this point. Estimates stay out of /v1 usage.
-	if keyID != "" {
+	// Settle once regardless of stream_options. Generate the wire usage from
+	// this very same snapshot; reporting estimates never changes local charges.
+	if keyID != "" || report {
 		model := result.Model
 		if model == "" {
 			model = turn.Model
 		}
-		delta := bill(model, &req, turn.Functions, output, result)
-		s.keys.record(keyID, charge{usage: delta, Model: model, AccountID: accountID, At: time.Now().UTC(), Stream: req.Stream})
+		meter := result
+		if errors.Is(err, errStop) {
+			meter.StopReason = "interrupted"
+		}
+		u := bill(model, &req, turn.Functions, output, meter)
+		row := charge{usage: u, Model: model, AccountID: accountID, At: time.Now().UTC(), Stream: req.Stream,
+			SessionTurn: result.Session.Turn, CacheSource: u.cacheMethod}
+		if result.Session.ID != "" {
+			row.SessionRef = digestKey(result.Session.ID)[:12]
+		}
+		if keyID != "" {
+			s.keys.record(keyID, row)
+		}
+		if report {
+			c.report(&result, row, scope.adminTest)
+		}
 	}
 	c.finish(reason, result)
 }

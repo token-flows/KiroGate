@@ -298,12 +298,17 @@ const playground = (() => {
       else formatAnswer(body, turn.answer)
       const footer = node('div', '', 'message-info')
       if (turn.credits != null) footer.append(node('span', `${turn.credits} 积分`, 'cost'))
-      if (turn.session) footer.append(node('span', turn.session === 'reused' ? 'ACP 会话已复用' : 'ACP 新会话'))
-      if (turn.usage) footer.append(node('span', `输入 ${turn.usage.prompt_tokens} · 输出 ${turn.usage.completion_tokens} Tokens`))
+      const meta = turn.metering
+      if (meta?.session_ref) {
+        const mode = {new: '新建', warm: '进程复用', restored: '会话恢复'}[meta.session_mode]
+        info.append(node('span', `ACP ${meta.session_ref} · 第 ${meta.session_turn} 轮 · ${mode}`, 'session-ref'))
+      } else if (turn.session) footer.append(node('span', turn.session === 'reused' ? 'ACP 会话已复用' : 'ACP 新会话'))
+      if (turn.usage) {
+        const delta = meta?.delta_input_tokens != null ? ` · 本轮发送约 ${meta.delta_input_tokens}` : ''
+        footer.append(node('span', `总输入 ${turn.usage.prompt_tokens}${delta} · 输出 ${turn.usage.completion_tokens} Tokens${meta?.tokens_estimated ? '（估算）' : ''}`))
+      }
       if (turn.status === 'done') {
-        const cached = turn.usage?.prompt_tokens_details?.cached_tokens
-        const total = turn.usage?.prompt_tokens
-        footer.append(node('span', cached != null && total > 0 ? `缓存命中 ${(100 * cached / total).toFixed(1)}%（${cached} Tokens）` : '缓存率未上报'))
+        footer.append(node('span', cacheLabel(turn.usage?.prompt_tokens_details?.cached_tokens, turn.usage?.prompt_tokens, meta?.cache_source)))
       }
       if (turn.elapsed != null) footer.append(node('span', `耗时 ${turn.elapsed} s`))
       if (turn.answer && turn.status !== 'streaming') footer.append(copyButton(turn.answer))
@@ -465,6 +470,7 @@ const playground = (() => {
           if (follow) transcript.scrollTop = transcript.scrollHeight
         }
         if (chunk.usage) turn.usage = chunk.usage
+        if (chunk.kiro_usage) turn.metering = chunk.kiro_usage
         if (chunk.kiro_credits != null) turn.credits = chunk.kiro_credits
         if (choice?.finish_reason === 'length') turn.note = '回复达到长度上限。'
         if (choice?.finish_reason === 'content_filter') turn.note = '模型拒绝了本次请求。'
