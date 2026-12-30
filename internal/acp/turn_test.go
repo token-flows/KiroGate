@@ -16,6 +16,7 @@ func TestCacheDetails(t *testing.T) {
 		{`{"inputTokens":100,"outputTokens":4,"cachedReadTokens":61,"cachedWriteTokens":3}`, 61},
 		{`{"inputTokens":100,"outputTokens":4,"cacheReadInputTokens":0}`, 0},
 		{`{"prompt_tokens":100,"completion_tokens":4,"prompt_tokens_details":{"cached_tokens":100}}`, 100},
+		{`{"input_tokens":100,"output_tokens":4,"input_tokens_details":{"cached_tokens":49}}`, 49},
 		{`{"inputTokens":100,"outputTokens":4,"cachedReadTokens":null}`, -1},
 		{`{"inputTokens":100,"outputTokens":4,"cachedReadTokens":-1}`, -1},
 		{`{"inputTokens":100,"outputTokens":4,"cachedReadTokens":101}`, -1},

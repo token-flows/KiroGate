@@ -14,6 +14,14 @@ import (
 
 var errStop = errors.New("client stop sequence matched")
 
+// Both wire formats share the same ACP execution and settlement path.
+type turnWriter interface {
+	emit(string) error
+	report(*acp.Result, charge, bool)
+	finish(string, acp.Result)
+	streamError(object) bool
+}
+
 type completion struct {
 	writer          http.ResponseWriter
 	id              string
@@ -43,11 +51,18 @@ func (c *completion) response(kind string, choice object) object {
 }
 
 func (c *completion) event(data any) error {
+	return c.sendEvent("", data)
+}
+
+func (c *completion) sendEvent(name string, data any) error {
 	b, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(c.writer, "data: %s\n\n", b); err != nil {
+	if name != "" {
+		name = "event: " + name + "\n"
+	}
+	if _, err := fmt.Fprintf(c.writer, "%sdata: %s\n\n", name, b); err != nil {
 		return err
 	}
 	return http.NewResponseController(c.writer).Flush()
@@ -61,15 +76,39 @@ func (c *completion) chunk(delta object, reason any) error {
 	return c.event(data)
 }
 
-func (c *completion) start() error {
-	if c.started {
-		return nil
-	}
+func (c *completion) startStream() {
 	c.started = true
 	c.writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	c.writer.Header().Set("Cache-Control", "no-cache, no-transform")
 	c.writer.Header().Set("X-Accel-Buffering", "no")
+}
+
+func (c *completion) start() error {
+	if c.started {
+		return nil
+	}
+	c.startStream()
 	return c.chunk(object{"role": "assistant", "content": ""}, nil)
+}
+
+func (c *completion) streamError(body object) bool {
+	if !c.started {
+		return false
+	}
+	if c.event(body) == nil {
+		fmt.Fprint(c.writer, "data: [DONE]\n\n")
+	}
+	return true
+}
+
+// Buffered Chat Completions and the final Responses snapshot both need the
+// accumulated text. Bound it even when the Responses deltas are streamed.
+func (c *completion) appendText(text string) error {
+	if c.text.Len()+len(text) > 16<<20 {
+		return errors.New("Kiro response exceeds limit")
+	}
+	c.text.WriteString(text)
+	return nil
 }
 
 func (c *completion) write(text string) error {
@@ -77,11 +116,7 @@ func (c *completion) write(text string) error {
 		return nil
 	}
 	if !c.stream {
-		if c.text.Len()+len(text) > 16<<20 {
-			return errors.New("Kiro response exceeds limit")
-		}
-		c.text.WriteString(text)
-		return nil
+		return c.appendText(text)
 	}
 	if err := c.start(); err != nil {
 		return err

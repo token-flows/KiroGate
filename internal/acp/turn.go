@@ -95,6 +95,9 @@ func promptDetails(fields map[string]json.RawMessage, input int64) *PromptDetail
 		Cached json.RawMessage `json:"cached_tokens"`
 	}
 	_ = json.Unmarshal(fields["prompt_tokens_details"], &info)
+	if len(info.Cached) == 0 {
+		_ = json.Unmarshal(fields["input_tokens_details"], &info)
+	}
 	for _, raw := range []json.RawMessage{fields["cachedReadTokens"], fields["cacheReadInputTokens"], info.Cached} {
 		if n, err := strconv.ParseInt(string(raw), 10, 64); err == nil && n >= 0 && n <= input {
 			return &PromptDetails{Cached: n}

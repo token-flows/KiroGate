@@ -1,9 +1,9 @@
 openapi: 3.0.3
 info:
-  title: Kiro ACP Chat Completions
-  version: 1.1.0
+  title: Kiro ACP Chat Completions and Responses
+  version: 1.2.0
   description: >-
-    Chat Completions via Kiro CLI V3. Send all history, including assistant tool_calls
+    Chat Completions and stateless Responses via Kiro CLI V3. Send all history, including assistant tool_calls
     and tool results, on every request. The proxy may restore a prior ACP session for
     an exact text continuation. New sessions receive the transcript with images attached separately.
     Kiro credits are not tokens. By default /v1 only reports measured token counts.
@@ -421,6 +421,87 @@ paths:
                         created: {type: integer, format: int64}
                         owned_by: {type: string, enum: [kiro]}
         default: {$ref: '#/components/responses/Error'}
+  /v1/responses:
+    post:
+      operationId: createResponse
+      summary: Create a stateless OpenAI-compatible response
+      description: >-
+        Send a text string or all input items including at least one user message on every request.
+        Uses the same bearer keys, routing, ACP session reuse, concurrency, billing and image limits as Chat Completions.
+        Echo prior function_call items and supply function_call_output with the matching call_id.
+        Only client-side functions are supported; at most one new call is emitted. Prior reasoning items
+        are ignored. No response storage, previous_response_id, conversation, background jobs, hosted tools
+        or structured output. Response IDs cannot be used to retrieve a transcript.
+      parameters:
+        - {name: Session-Id, in: header, schema: {type: string}, description: Session identifier forwarded by pi or TokenFlows.}
+        - {name: Thread-Id, in: header, schema: {type: string}, description: Isolates threads within a session.}
+        - {name: X-Session-ID, in: header, schema: {type: string}}
+        - {name: X-Conversation-ID, in: header, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model, input]
+              properties:
+                model: {type: string, minLength: 1}
+                instructions: {type: string}
+                input:
+                  oneOf:
+                    - {type: string, minLength: 1}
+                    - type: array
+                      minItems: 1
+                      items: {$ref: '#/components/schemas/ResponseInputItem'}
+                stream: {type: boolean, default: false}
+                store: {type: boolean, enum: [false], default: false}
+                background: {type: boolean, enum: [false]}
+                prompt_cache_key: {type: string}
+                user: {type: string}
+                metadata: {type: object, maxProperties: 16, additionalProperties: {type: string, maxLength: 512}}
+                reasoning:
+                  type: object
+                  properties:
+                    effort: {type: string, description: 'ACP effortLevel option. none leaves the CLI default unchanged.'}
+                max_output_tokens: {type: integer, minimum: 1}
+                temperature: {type: number, minimum: 0, maximum: 2}
+                top_p: {type: number, minimum: 0, maximum: 1}
+                tools:
+                  type: array
+                  maxItems: 128
+                  items: {$ref: '#/components/schemas/ResponseFunction'}
+                tool_choice:
+                  oneOf:
+                    - {type: string, enum: [auto, none, required]}
+                    - type: object
+                      required: [type, name]
+                      properties:
+                        type: {type: string, enum: [function]}
+                        name: {type: string}
+            example:
+              model: kiro-default
+              input:
+                - role: developer
+                  content: Answer briefly.
+                - role: user
+                  content: [{type: input_text, text: Hello}]
+              stream: true
+              store: false
+      responses:
+        '200':
+          description: >-
+            JSON response or named SSE events with increasing sequence_number. The stream ends with
+            response.completed, response.incomplete or response.failed, not [DONE]. The terminal response
+            includes available usage without requiring stream_options.include_usage.
+          headers:
+            X-Kiro-Session: {schema: {type: string, enum: [new, reused]}}
+            X-Kiro-Ignored-Parameters: {schema: {type: string}, description: Sampling or token limits unavailable in ACP.}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Response'}
+            text/event-stream:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Error'}
   /v1/chat/completions:
     post:
       operationId: createChatCompletion
@@ -708,6 +789,100 @@ components:
             createdAt: {type: string, format: date-time}
             lastUsedAt: {type: string, format: date-time}
             usage: {$ref: '#/components/schemas/KeyUsage'}
+    ResponseFunction:
+      allOf:
+        - {$ref: '#/components/schemas/Function'}
+        - type: object
+          required: [type]
+          properties:
+            type: {type: string, enum: [function]}
+    ResponseContent:
+      oneOf:
+        - {type: string}
+        - type: array
+          minItems: 1
+          items:
+            type: object
+            required: [type]
+            properties:
+              type: {type: string, enum: [input_text, output_text, text, input_image, refusal]}
+              text: {type: string}
+              image_url: {type: string, description: Public HTTPS URL or Base64 data URL for input_image.}
+              refusal: {type: string}
+    ResponseInputItem:
+      oneOf:
+        - type: object
+          required: [role, content]
+          properties:
+            type: {type: string, enum: [message]}
+            role: {type: string, enum: [system, developer, user, assistant]}
+            content: {$ref: '#/components/schemas/ResponseContent'}
+        - type: object
+          required: [type, call_id, name, arguments]
+          properties:
+            type: {type: string, enum: [function_call]}
+            call_id: {type: string}
+            name: {type: string}
+            arguments: {type: string, description: Function arguments encoded as a JSON object string.}
+        - type: object
+          required: [type, call_id, output]
+          properties:
+            type: {type: string, enum: [function_call_output]}
+            call_id: {type: string}
+            output: {$ref: '#/components/schemas/ResponseContent'}
+        - type: object
+          required: [type, tools]
+          properties:
+            type: {type: string, enum: [additional_tools]}
+            tools: {type: array, items: {$ref: '#/components/schemas/ResponseFunction'}}
+        - type: object
+          required: [type]
+          properties:
+            type: {type: string, enum: [reasoning]}
+    Response:
+      type: object
+      required: [id, object, created_at, model, status, output]
+      properties:
+        id: {type: string, example: resp_example}
+        object: {type: string, enum: [response]}
+        created_at: {type: integer, format: int64}
+        completed_at: {type: integer, format: int64, nullable: true}
+        model: {type: string}
+        status: {type: string, enum: [in_progress, completed, incomplete, failed]}
+        error: {type: object, nullable: true}
+        incomplete_details:
+          type: object
+          nullable: true
+          properties:
+            reason: {type: string, enum: [max_output_tokens, content_filter]}
+        output:
+          type: array
+          items:
+            type: object
+            required: [id, type, status]
+            properties:
+              type: {type: string, enum: [message, function_call]}
+              id: {type: string}
+              status: {type: string, enum: [in_progress, completed, incomplete]}
+              role: {type: string, enum: [assistant]}
+              content: {$ref: '#/components/schemas/ResponseContent'}
+              name: {type: string}
+              call_id: {type: string}
+              arguments: {type: string}
+        kiro_credits: {type: number, description: Only actual per-turn Kiro credits.}
+        kiro_usage: {$ref: '#/paths/~1v1~1chat~1completions/post/responses/200/content/application~1json/schema/properties/kiro_usage'}
+        usage:
+          type: object
+          nullable: true
+          description: Same estimate policy as Chat Completions. Cached input is included in input_tokens.
+          properties:
+            input_tokens: {type: integer, format: int64}
+            input_tokens_details:
+              type: object
+              properties:
+                cached_tokens: {type: integer, format: int64, description: Omitted when unknown.}
+            output_tokens: {type: integer, format: int64}
+            total_tokens: {type: integer, format: int64}
     Function:
       type: object
       required: [name]
@@ -803,7 +978,8 @@ components:
         403 disabled, expired, exhausted or unavailable binding,
         404 missing key, account or model, 409 pending settlement, 413 input too large,
         429 busy or rate-limited, 502 CLI failure, 503 login or usage storage unavailable, 504 timeout.
-        After an SSE stream starts, errors are sent as a data event before [DONE].
+        After streaming starts, Chat Completions sends a data error before [DONE];
+        Responses sends a terminal response.failed event.
       content:
         application/json:
           schema:

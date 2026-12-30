@@ -80,6 +80,7 @@ func New(backend Backend, key string, timeout time.Duration, concurrency int) *S
 	})
 	mux.HandleFunc("GET /v1/models", s.proxyEndpoint(s.models))
 	mux.HandleFunc("POST /v1/chat/completions", s.proxyEndpoint(s.chat))
+	mux.HandleFunc("POST /v1/responses", s.proxyEndpoint(s.responses))
 	return s
 }
 
@@ -167,7 +168,7 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, object{"object": "list", "data": models})
 }
 
-func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
+func readChatBody(w http.ResponseWriter, r *http.Request) []byte {
 	var body []byte
 	var err error
 	if r.ContentLength <= maxRequestBytes {
@@ -176,13 +177,31 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	var tooLarge *http.MaxBytesError
 	if r.ContentLength > maxRequestBytes || errors.As(err, &tooLarge) {
 		writeJSON(w, 413, apiError("invalid_request_error", "request_too_large", "Maximum request size is 24 MiB."))
+		return nil
+	}
+	if err != nil || len(body) == 0 {
+		writeJSON(w, 400, apiError("invalid_request_error", "invalid_json", "Invalid request body."))
+		return nil
+	}
+	return body
+}
+
+func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
+	body := readChatBody(w, r)
+	if body == nil {
 		return
 	}
 	var req chatRequest
-	if err != nil || json.Unmarshal(body, &req) != nil {
+	if json.Unmarshal(body, &req) != nil {
 		writeJSON(w, 400, apiError("invalid_request_error", "invalid_json", "Invalid chat completion request JSON."))
 		return
 	}
+	s.runChat(w, r, req, nil)
+}
+
+// Both endpoints enter this path after a single admission. No internal HTTP
+// forwarding: routing, session ownership, cancellation and charges stay shared.
+func (s *Server) runChat(w http.ResponseWriter, r *http.Request, req chatRequest, responses *responsesRequest) {
 	stops, err := req.stops()
 	if err != nil {
 		writeJSON(w, 400, apiError("invalid_request_error", "invalid_stop", err.Error()))
@@ -200,13 +219,23 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	turn.OnIgnored = func(names []string) { w.Header().Set("X-Kiro-Ignored-Parameters", strings.Join(names, ", ")) }
-	c := newCompletion(w, req, stops)
+	turn.OnIgnored = func(names []string) {
+		ignored := strings.Join(names, ", ")
+		if responses != nil {
+			ignored = strings.ReplaceAll(ignored, "max_completion_tokens", "max_output_tokens")
+		}
+		w.Header().Set("X-Kiro-Ignored-Parameters", ignored)
+	}
+	base := newCompletion(w, req, stops)
+	var c turnWriter = base
+	if responses != nil {
+		c = newResponseWriter(base, responses)
+	}
 	scope, _ := r.Context().Value(billingKey{}).(keyScope)
 	keyID := scope.id
 	var output tokenCounter
 	emit := c.emit
-	report := (scope.adminTest || s.ReportEstimates.Load()) && (!req.Stream || c.includeUsage)
+	report := (scope.adminTest || s.ReportEstimates.Load()) && (!req.Stream || req.StreamOptions.IncludeUsage)
 	if keyID != "" || report {
 		emit = func(text string) error {
 			output.append(text)
@@ -261,7 +290,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	c.finish(reason, result)
 }
 
-func backendError(ctx context.Context, w http.ResponseWriter, c *completion, err error) {
+func backendError(ctx context.Context, w http.ResponseWriter, c turnWriter, err error) {
 	status := http.StatusBadGateway
 	body := apiError("server_error", "kiro_error", "Kiro ACP request failed. Check CLI version, login and proxy logs.")
 	switch {
@@ -290,10 +319,7 @@ func backendError(ctx context.Context, w http.ResponseWriter, c *completion, err
 	default:
 		log.Printf("ACP request failed: %v", err)
 	}
-	if c != nil && c.started {
-		if c.event(body) == nil {
-			io.WriteString(w, "data: [DONE]\n\n")
-		}
+	if c != nil && c.streamError(body) {
 		return
 	}
 	writeJSON(w, status, body)

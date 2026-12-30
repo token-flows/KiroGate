@@ -10,22 +10,25 @@ import (
 	"kiroacp/internal/acp"
 )
 
+type requestMessage struct {
+	Role         string          `json:"role"`
+	Content      json.RawMessage `json:"content"`
+	ToolCalls    []toolCall      `json:"tool_calls"`
+	ToolCallID   string          `json:"tool_call_id"`
+	Name         string          `json:"name"`
+	FunctionCall *acp.Call       `json:"function_call"`
+	toolOutput   bool            // Responses function_call_output may include images
+}
+
 type chatRequest struct {
 	// Normalized text history, retained only for the duration of this request.
 	history        []message
-	Model          string `json:"model"`
-	User           string `json:"user"`
-	PromptCacheKey string `json:"prompt_cache_key"`
-	Messages       []struct {
-		Role         string          `json:"role"`
-		Content      json.RawMessage `json:"content"`
-		ToolCalls    []toolCall      `json:"tool_calls"`
-		ToolCallID   string          `json:"tool_call_id"`
-		Name         string          `json:"name"`
-		FunctionCall *acp.Call       `json:"function_call"`
-	} `json:"messages"`
-	Stream        bool `json:"stream"`
-	StreamOptions struct {
+	Model          string           `json:"model"`
+	User           string           `json:"user"`
+	PromptCacheKey string           `json:"prompt_cache_key"`
+	Messages       []requestMessage `json:"messages"`
+	Stream         bool             `json:"stream"`
+	StreamOptions  struct {
 		IncludeUsage bool `json:"include_usage"`
 	} `json:"stream_options"`
 	N                   *int                 `json:"n"`
@@ -168,8 +171,8 @@ func (req *chatRequest) prompt(ctx context.Context) (acp.Request, error) {
 					turn.Prompt = append(turn.Prompt, acp.Text(*part.Text))
 				}
 			case "image_url":
-				if m.Role != "user" || part.ImageURL.URL == "" {
-					return turn, errors.New("image_url.url is required and is allowed only in user messages")
+				if (m.Role != "user" && !m.toolOutput) || part.ImageURL.URL == "" {
+					return turn, errors.New("images require a URL and a user message or Responses function output")
 				}
 				if len(images) >= maxImages {
 					return turn, errors.New("at most 10 images are supported")
